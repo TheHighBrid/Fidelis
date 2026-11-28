@@ -1,5 +1,16 @@
 # Fresh-context handoff
 
+## Cashmere rejection and smaller local texture feasibility · 2026-11-28
+
+[Checkpoint](checkpoints/2026-11-28-cashmere-and-local-texture.md) records actual
+cleared RealeSR inference on the newly filled cashmere calibration case at native
+2700×3600: 38.214 s, separate baseline/candidate/raw checkpoints and randomized
+calibration review files. Existing gates reject halo/ringing and geometric drift;
+no human review or release acceptance is claimed. Smaller diffusion alternatives
+were researched and an isolated environment prepared, but available local RAM/disk
+stopped that experiment before weights/inference. Next: conservative calibration
+recipe investigation under unchanged gates, retaining this failed result.
+
 ## Clean native preview bootstrap · 2026-11-28 · #149
 
 The [native checkpoint](checkpoints/2026-11-28-native-preview-bootstrap.md) records
