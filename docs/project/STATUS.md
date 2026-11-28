@@ -1,5 +1,12 @@
 # Current progress and evidence checkpoint
 
+> **New quality evidence (#152/#153, 2026-11-28, clean main `32eab0f`):** Actual
+> full-resolution RealeSR cashmere calibration run completes in 38.214 s but
+> fails halo/ringing and geometry gates. Separate 2700×3600 baseline/candidate,
+> raw checkpoints and randomized calibration review files retained; no human
+> review. Compact diffusion alternatives remain preflight-only due measured
+> RAM/disk headroom. [Evidence](checkpoints/2026-11-28-cashmere-and-local-texture.md).
+
 > **Autonomous resume audit & main reconciliation (2026-11-28, base `main` `43d9c5c`):**
 > Audited `origin/main` (`43d9c5c`, after PR #143–#150 merged with green GitHub
 > Actions `Fidelis CI` and `Browser acceptance report integrity`), open GH issues
