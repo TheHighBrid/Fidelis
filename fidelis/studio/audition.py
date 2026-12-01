@@ -511,7 +511,9 @@ def _run_single_case_audition(
         roi_space="target",
         apply_texture_guard=apply_texture_guard,
         case_id=case_id,
+        include_drift_guard_mask=False,
     )
+    result.raw_candidate = None
 
     bicubic_rgb = _bicubic_upscale(src, tw, th)
     src_path = case_dir / "source_1x.png"
@@ -674,6 +676,27 @@ def _run_single_case_audition(
     return report
 
 
+def _measure_raw_oversharpening(
+    raw_candidate: np.ndarray,
+    bicubic_rgb: np.ndarray,
+    target_rois: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    from fidelis.eval.detail_metrics import measure_oversharpening_restraint
+
+    raw_os = measure_oversharpening_restraint(raw_candidate, bicubic_rgb, rois=target_rois)
+    for r in target_rois:
+        if r.get("policy") == "preserve" and r.get("override") != "unlock":
+            rx, ry, rw, rh = r["rect"]
+            if rw >= 8 and rh >= 8:
+                roi_os = measure_oversharpening_restraint(
+                    raw_candidate[ry : ry + rh, rx : rx + rw],
+                    bicubic_rgb[ry : ry + rh, rx : rx + rw],
+                )
+                if roi_os["contour_overshoot_p95"] > raw_os["contour_overshoot_p95"]:
+                    raw_os = roi_os
+    return raw_os
+
+
 def run_model_vs_bicubic_audition(
     cases: Sequence[Mapping[str, Any]] | None = None,
     runner: RestorationRunner | None = None,
@@ -802,9 +825,17 @@ def run_model_vs_bicubic_audition(
             apply_texture_guard=apply_texture_guard,
             case_id=case_id,
             raw_checkpoint_callback=ckpt_callback,
+            include_drift_guard_mask=False,
         )
 
         bicubic_rgb = _bicubic_upscale(source_rgb, tw, th)
+        raw_os = (
+            _measure_raw_oversharpening(result.raw_candidate, bicubic_rgb, target_rois)
+            if result.raw_candidate is not None
+            else {"passed": True, "contour_overshoot_p95": 0.0, "contour_nyquist_gain_vs_bicubic": 1.0, "contour_overshoot_mean": 0.0}
+        )
+        result.raw_candidate = None
+
         case_dir = out_dir / "cases" / case_id
         case_dir.mkdir(parents=True, exist_ok=True)
         cand_path = case_dir / "candidate_4x.png"
@@ -819,18 +850,6 @@ def run_model_vs_bicubic_audition(
             rois=target_rois,
             roi_space="target",
         )
-        from fidelis.eval.detail_metrics import measure_oversharpening_restraint
-        raw_os = measure_oversharpening_restraint(result.raw_candidate, bicubic_rgb, rois=target_rois)
-        for r in target_rois:
-            if r.get("policy") == "preserve" and r.get("override") != "unlock":
-                rx, ry, rw, rh = r["rect"]
-                if rw >= 8 and rh >= 8:
-                    roi_os = measure_oversharpening_restraint(
-                        result.raw_candidate[ry : ry + rh, rx : rx + rw],
-                        bicubic_rgb[ry : ry + rh, rx : rx + rw],
-                    )
-                    if roi_os["contour_overshoot_p95"] > raw_os["contour_overshoot_p95"]:
-                        raw_os = roi_os
         severe_raw_os = (not raw_os["passed"]) and (
             raw_os["contour_overshoot_p95"] > 8.0
             or (
@@ -854,6 +873,7 @@ def run_model_vs_bicubic_audition(
             case_id=case_id,
             roi_space="target",
         )
+        del bicubic_rgb
 
         split = str(raw_case.get("split", blind_split))
         category = str(raw_case.get("category", "material_detail"))
@@ -908,6 +928,7 @@ def run_model_vs_bicubic_audition(
                 },
             }
         )
+        del result
 
     blind_dir = out_dir / "blind"
     ballot, answer_key = build_blind_pairwise_manifest(

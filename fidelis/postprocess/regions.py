@@ -133,8 +133,8 @@ def _compose_strip(base_strip, tex_strip, alpha_strip, prot_strip, spec):
 def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
                     protected=None, confidence=None, edge_guard=None,
                     interior_texture=None,
-                    blend=None, output_dtype=None):
-    """Return (sRGB result at requested precision, float32 effective alpha).
+                    blend=None, output_dtype=None, return_alpha: bool = True):
+    """Return (sRGB result at requested precision, float32 effective alpha or None).
 
     Masks are H x W floats in [0,1] on the exact base grid. Overlapping semantic
     probabilities normalize to at most one; unclassified mass stays base.
@@ -170,10 +170,11 @@ def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
         "interior_texture": _validate_optional_mask(interior_texture, shape, "interior_texture"),
     }
     result = np.empty(base.shape, dtype=target_dtype)
-    alpha_out = np.empty(shape, dtype=np.float32)
+    alpha_out = np.empty(shape, dtype=np.float32) if return_alpha else None
     for y0 in range(0, height, _COMPOSE_STRIP_ROWS):
         y1 = min(height, y0 + _COMPOSE_STRIP_ROWS)
         s_alpha, s_prot = _strip_alpha(masks, y0, y1, width, blend)
-        alpha_out[y0:y1] = s_alpha
+        if alpha_out is not None:
+            alpha_out[y0:y1] = s_alpha
         result[y0:y1] = _compose_strip(base[y0:y1], texture[y0:y1], s_alpha, s_prot, spec)
     return result, alpha_out

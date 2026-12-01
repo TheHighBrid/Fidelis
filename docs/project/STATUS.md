@@ -1,6 +1,21 @@
 # Current progress and evidence checkpoint
 
-> **Audition HTML crop-link encoding fix & `main` (`4aa8881`, PR #161) reconciliation (2026-12-01):**
+> **Bounded `RestorationRunner`, ROI protection, `compose_regions` & audition memory (2026-12-01, post-PR `#162`):**
+> On `work/f13-bounded-runner-roi-memory`, added `return_alpha=False` to `compose_regions`
+> (`fidelis/postprocess/regions.py`), eliminated redundant full-frame `float32`/`bool` mask
+> allocations with `include_masks` / `include_drift_guard_mask` flags in `fidelis/postprocess/roi_protection.py`, skipped
+> texture-mask/composition allocations on preserve-only ROIs and shortened mask lifetimes in
+> `fidelis/engine/restoration_runner.py`, and released `result.raw_candidate` immediately after
+> raw oversharpening screening in `fidelis/studio/audition.py` (`tests/test_bounded_composition_drift.py`,
+> `tests/test_model_audition.py`). `23.04 MP` end-to-end audition probe peak memory footprint
+> dropped from `2,091,289,048` B (`1.95 GiB`) on `4aa8881` to **`1,662,289,936` B (`1.55 GiB`)**
+> with `texture_allowed` + `preserve` ROIs (`-20.5%`) and **`861,242,952` B (`821.3 MiB`)**
+> on preserve-only ROIs (`-58.8%`, `0` swaps). Full suite: **`700/700`** unittest (`132.868 s`),
+> **`149/149`** pytest (`80.22 s`), all 6 shell suites, Node syntax/DOM/contract checks, and
+> `git diff --check` passed. `MEL-66` (`F13`) remains `In Progress`; `E2..E4` external gates stay open.
+> [Checkpoint](checkpoints/2026-12-01-bounded-runner-roi-memory.md).
+
+> **Audition HTML crop-link encoding fix & `main` (`4aa8881`, PR #161) reconciliation (2026-12-01, merged PR `#162`):**
 > Reconciled `docs/project/STATUS.md`, `docs/project/HANDOFF.md`, and `docs/project/backlog.json`
 > to `origin/main` (`4aa8881`, including PR #158 `4cab7b5`, PR #159 `e86641c`,
 > PR #160 `e8e4308`, and PR #161 `4aa8881`), and fixed the unresolved Codex P2 finding from PR #159 in
