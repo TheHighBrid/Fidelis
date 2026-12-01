@@ -177,6 +177,53 @@ class DetailMetricsTests(unittest.TestCase):
         self.assertFalse(mismatch["all_detail_gates_passed"])
         self.assertIs(pm_measure_scale_matched, measure_scale_matched_metrics)
 
+    def test_f2_f3_strip_and_memmap_match_in_memory_bit_for_bit(self) -> None:
+        from unittest.mock import patch
+
+        from fidelis.eval import texture_metrics
+
+        with Image.open(FABRIC_CROP) as im:
+            src_rgb = im.convert("RGB")
+            sw, sh = src_rgb.size
+            bic_rgb = np.asarray(src_rgb.resize((sw * 4, sh * 4), Image.Resampling.BICUBIC))
+            cand_rgb = np.asarray(src_rgb.resize((sw * 4, sh * 4), Image.Resampling.LANCZOS))
+        rois = [{"id": "fab", "kind": "fabric", "policy": "texture_allowed", "rect": [12, 16, sw * 2, sh * 2]}]
+
+        expected_f2_full = measure_interior_texture_retention(cand_rgb, bic_rgb)
+        expected_f2_roi = measure_interior_texture_retention(cand_rgb, bic_rgb, rois=rois)
+        expected_f3_full = measure_oversharpening_restraint(cand_rgb, bic_rgb)
+        expected_f3_roi = measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=rois)
+
+        with (
+            patch.object(texture_metrics, "_STRIP_ROWS", 43),
+            patch.object(texture_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+        ):
+            self.assertEqual(measure_interior_texture_retention(cand_rgb, bic_rgb), expected_f2_full)
+            self.assertEqual(measure_interior_texture_retention(cand_rgb, bic_rgb, rois=rois), expected_f2_roi)
+            self.assertEqual(measure_oversharpening_restraint(cand_rgb, bic_rgb), expected_f3_full)
+            self.assertEqual(measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=rois), expected_f3_roi)
+
+    def test_nonfinite_float_input_fails_closed_via_strip_check(self) -> None:
+        from unittest.mock import patch
+
+        from fidelis.eval import texture_metrics
+
+        cand = np.full((24, 16, 3), 128.0, dtype=np.float32)
+        bic = np.full((24, 16, 3), 128.0, dtype=np.float32)
+        cand[20, 5, 1] = np.nan
+
+        with patch.object(texture_metrics, "_STRIP_ROWS", 8):
+            f2 = measure_interior_texture_retention(cand, bic)
+            f3 = measure_oversharpening_restraint(cand, bic)
+            full = measure_scale_matched_metrics(cand, bic, input_color_order="rgb")
+
+        self.assertEqual(f2["reason"], "nonfinite_input")
+        self.assertFalse(f2["passed"])
+        self.assertEqual(f3["reason"], "nonfinite_input")
+        self.assertFalse(f3["passed"])
+        self.assertEqual(full["reason"], "nonfinite_input")
+        self.assertFalse(full["all_detail_gates_passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

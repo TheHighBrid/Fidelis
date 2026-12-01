@@ -1,5 +1,15 @@
 # Current progress and evidence checkpoint
 
+> **Bounded F2/F3 texture-metrics memory & `MEL-66` Linear sync (2026-12-01, rebased on `4cab7b5`):**
+> Bounded `fidelis/eval/texture_metrics.py`, `detail_metrics.py`, and `material_metrics.py`
+> with strip-based `uint8`/float finiteness checks (`_all_finite`), 256-row padded
+> OpenCV Sobel/GaussianBlur/dilate/erode strips, sequential `y_bic`/`y_cand` lifetimes,
+> and `np.memmap` float32 planes above `16_000_000` px with exact bit-for-bit parity
+> against `origin/main` (`693/693` unittest, `149/149` pytest, `test-web-ui.sh`,
+> `smoke-test.sh`, `23.04 MP` peak memory footprint reduced from `~978.6 MiB` to
+> `~549.5 MiB`). Restored Linear `MEL-66` (`F13`) from `Done` back to `In Progress`.
+> [Checkpoint](checkpoints/2026-12-01-bounded-texture-metrics.md).
+
 > **198.7 MP `tex_cotton_twill_chino` `RealeSR-general-v3` (`blend0.35`) diagnostic & bounded tiler/blend memory (2026-12-01, `ce11c96` on `main` `23ca4e0`):**
 > Bounded `MultiDiffusionTiler.process` (`fidelis/engine/tiler.py`, row-mapped `np.memmap`
 > above `16 MP` + strip-wise normalization) and `RealESRGANNCNNBackend.restore`

@@ -10,6 +10,7 @@ import numpy as np
 from fidelis.eval.roi_normalization import normalize_rois_to_target as _normalize_rois_to_target
 from fidelis.eval.texture_metrics import (
     _SPECTRAL_MEMORY_THRESHOLD,
+    _all_finite,
     _bt709_luminance,
     _fft_power_spectrum,
 )
@@ -279,9 +280,9 @@ def measure_fabric_hardware_faithfulness(
     if h <= 0 or w <= 0:
         return _material_unavailable("empty_image_dimensions")
     if (
-        not np.all(np.isfinite(candidate_rgb))
-        or not np.all(np.isfinite(bicubic_rgb))
-        or (master_rgb is not None and not np.all(np.isfinite(master_rgb)))
+        not _all_finite(candidate_rgb)
+        or not _all_finite(bicubic_rgb)
+        or (master_rgb is not None and not _all_finite(master_rgb))
     ):
         return _material_unavailable("nonfinite_input")
     norm_rois = _normalize_rois_to_target(rois, (h, w), roi_space="target")
