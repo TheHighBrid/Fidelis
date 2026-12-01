@@ -1,8 +1,24 @@
 # Fresh-context handoff
 
+## Macro `RealeSR-general-v3` (`blend0.35`) batch1 checkpoint & CLI gate hardening · 2026-12-01
+
+On `work/f13-macros-batch1-20261201` (rebased onto `origin/main` `fc0009e` after PR #163 merged),
+[checkpoint](checkpoints/2026-12-01-macros-blend035-batch1.md) records the completed `$0`-cost
+`RealeSR-general-v3` (`detail_blend_weight: 0.35`) macro calibration diagnostic on
+`mac_woven_neck_label` (`103.5 MP`) and `mac_twin_needle_topstitch` (`116.2 MP`): both
+passed `PASS_MATERIAL_DETAIL` (`0` locked mismatches, `0.0 px` shift, CRC-verified PNGs,
+guarded outputs bitwise equal to `bicubic_4x.png` while raw `.npy` checkpoints stay
+preserved separately; `acceptance_summary.json` remains `overall_status: "failed"`).
+Also hardened `_automated_gate_flags` in `scripts/audition-melato.py` (`tests/test_audition_receipt.py`)
+so `detail_metrics: None` fails closed cleanly instead of raising `AttributeError`.
+Remaining external `E2..E4` gates stay unchanged (`#134` split/slot reconciliation,
+`mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial
+license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch
+QA, `F13` 30-case blind ballots, `F16` dual-owner release signoff).
+
 ## Bounded `RestorationRunner`, ROI protection & audition memory · 2026-12-01
 
-On `work/f13-bounded-runner-roi-memory` (based on `origin/main` post-PR `#162`),
+On `work/f13-bounded-runner-roi-memory` (merged PR `#163` at `fc0009e`, based on `origin/main` post-PR `#162`),
 [checkpoint](checkpoints/2026-12-01-bounded-runner-roi-memory.md) records `return_alpha=False` in
 `fidelis/postprocess/regions.py`, in-place strip-wise ROI/Sobel mask construction and optional
 `include_masks` / `include_drift_guard_mask` flags in `fidelis/postprocess/roi_protection.py`,
@@ -16,7 +32,7 @@ remaining external `E2..E4` gates stay unchanged (`#134` split/slot reconciliati
 `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind
 ballots, `F16` dual-owner release signoff).
 
-## Audition crop-link percent-encoding & `main` (`4aa8881`, PR #161) reconciliation · 2026-12-01
+## Audition crop-link percent-encoding & `main` (`4aa8881`, PR #161) reconciliation · 2026-12-01 (PR #162 `0cfa258`)
 
 On `work/f13-crop-href-reconcile-20261201` (merged PR `#162`, rebased onto `origin/main` `4aa8881`
 after PR `#161` merged), fixed PR #159's unresolved P2 finding in `fidelis/studio/audition.py`

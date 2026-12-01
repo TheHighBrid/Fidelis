@@ -63,6 +63,36 @@ class DiagnosticReceiptTests(unittest.TestCase):
         self.assertEqual(CLI._measured_weight_hashes({"model_id": "pinned", "weights_sha256": "ab" * 32}),
                          {"pinned": "ab" * 32})
 
+    def test_null_or_non_mapping_detail_metrics_fail_closed(self):
+        cases = [
+            {
+                "id": "ok",
+                "split": "calibration",
+                "detail_metrics": {
+                    "interior_texture_passed": True,
+                    "oversharpen_restraint_passed": True,
+                    "fabric_weave_passed": True,
+                    "hardware_seam_passed": True,
+                },
+            },
+            {"id": "missing_detail", "split": "calibration", "detail_metrics": None},
+        ]
+        flags = CLI._automated_gate_flags(cases)
+        self.assertEqual(
+            flags,
+            {
+                "interior_texture_passed": False,
+                "oversharpen_restraint_passed": False,
+                "fabric_weave_passed": False,
+                "hardware_seam_passed": False,
+            },
+        )
+        result = CLI._build_acceptance_payload({"cases": cases}, {}, self.receipt())
+        self.assertFalse(result["automated_detail_gates"]["passed"])
+        self.assertIn("automated_f2_texture_regression", result["blocking_reasons"])
+        self.assertIn("automated_f3_oversharpening_failed", result["blocking_reasons"])
+        self.assertIn("automated_f4_fabric_or_hardware_failed", result["blocking_reasons"])
+
 
 if __name__ == "__main__":
     unittest.main()
