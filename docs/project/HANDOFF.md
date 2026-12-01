@@ -5,9 +5,10 @@
 On `work/f13-bounded-runner-roi-20261201` (PR `#164`, rebased onto `origin/main` `b84bbed` / PR `#165`),
 [checkpoint](checkpoints/2026-12-01-strip-streaming-runner-roi.md) records 256-row `compose_regions_streaming` / `strip_masks_fn`
 (`fidelis/postprocess/regions.py`), strip-based `build_roi_guard_receipt` + plateau-safe `_bounded_sobel_percentile_95`
-(fixing Codex P2 under `_MAX_PERCENTILE_SAMPLES = 1_000_000`) + `lock_from_rois` strip drift screening
+(fixing Codex P2 under `_MAX_PERCENTILE_SAMPLES = 1_000_000`) + absent-optional-mask `_validate_optional_mask` preservation
+(fixing Codex P2 on zero-plane allocations) + `lock_from_rois` strip drift screening
 (`fidelis/postprocess/roi_protection.py`), and on-demand strip texture-guard composition in `fidelis/engine/restoration_runner.py`
-(`703/703` unittest, `149/149` pytest, all 7 shell suites, Node/diff checks; `23.04 MP` `RestorationRunner.run()` peak memory
+(`705/705` unittest, `149/149` pytest, all 7 shell suites, Node/diff checks; `23.04 MP` `RestorationRunner.run()` peak memory
 footprint reduced from `1027.1 MiB` on `fc0009e` to `501.9 MiB` (`-51.1%`), and single-case `run_model_vs_bicubic_audition`
 reduced from `1.08 GiB` to `776.4 MiB` (`-29.9%`)). `MEL-66` (`F13`) stays `In Progress`; remaining external `E2..E4` gates stay
 unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker &

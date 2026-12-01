@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from scipy import ndimage
 
-from fidelis.postprocess.regions import _mask, _rgb
+from fidelis.postprocess.regions import _rgb, _validate_optional_mask
 
 VALID_ROI_KINDS = (
     "skin",
@@ -378,7 +378,11 @@ def compute_sobel_ref_scale(base_rgb: np.ndarray) -> float:
 
 
 def _roi_edge_guard(base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard, suppress):
-    edge_guard = np.array(user_edge_guard, dtype=np.float32, copy=True)
+    edge_guard = (
+        np.zeros(base_rgb.shape[:2], dtype=np.float32)
+        if user_edge_guard is None
+        else np.array(user_edge_guard, dtype=np.float32, copy=True)
+    )
     if not use_sobel_heuristic:
         return edge_guard
     height, width = base_rgb.shape[:2]
@@ -520,7 +524,14 @@ def _populate_roi_mask_planes(
         y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
         roi_locked_s, explicit_unlock_s = _roi_lock_masks_strip(norm_rois, y0, y1, width)
         if protected is not None:
-            protected[y0:y1] = np.maximum(user_protected[y0:y1], roi_locked_s.astype(np.float32))
+            if user_protected is not None:
+                np.maximum(
+                    user_protected[y0:y1].astype(np.float32, copy=False),
+                    roi_locked_s.astype(np.float32),
+                    out=protected[y0:y1],
+                )
+            else:
+                protected[y0:y1] = roi_locked_s
         if hard_contour is not None or interior_texture is not None or suppress is not None:
             hard_s, interior_s = _roi_semantic_masks_strip(norm_rois, roi_locked_s, explicit_unlock_s, y0, y1)
             if hard_contour is not None:
@@ -547,8 +558,8 @@ def build_roi_protection_masks(
     base_rgb = _rgb(base, "base")
     shape = base_rgb.shape[:2]
     norm_rois = validate_rois(rois, shape)
-    user_protected = _mask(existing_protected, shape, "existing_protected")
-    user_edge_guard = _mask(existing_edge_guard, shape, "existing_edge_guard")
+    user_protected = _validate_optional_mask(existing_protected, shape, "existing_protected")
+    user_edge_guard = _validate_optional_mask(existing_edge_guard, shape, "existing_edge_guard")
     if not 0.0 <= float(sobel_strength) <= 1.0 or not 0.0 <= float(max_sobel_guard) < 1.0:
         raise ValueError("sobel_strength must be in [0, 1] and max_sobel_guard in [0, 1)")
     wanted = (
@@ -862,7 +873,7 @@ def _validate_drift_inputs(base, candidate, master, protected):
     master_rgb = _rgb(master, "master") if master is not None else None
     if master_rgb is not None and master_rgb.shape != base_rgb.shape:
         raise ValueError("master must have identical dimensions to base")
-    prot_mask = _mask(protected, shape, "protected") if protected is not None else None
+    prot_mask = _validate_optional_mask(protected, shape, "protected")
     return _DriftImages(base_rgb, cand_rgb, master_rgb, prot_mask), shape
 
 

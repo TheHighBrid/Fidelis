@@ -444,6 +444,61 @@ class BoundedCompositionDriftTests(unittest.TestCase):
                 self.assertEqual(corr_bnd, corr_ref)
                 self.assertGreater(corr_bnd["locked_pixel_mismatches"], 0)
 
+    def test_absent_optional_masks_avoid_full_frame_allocations(self) -> None:
+        rng = np.random.default_rng(135)
+        h, w = 96, 80
+        base = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        rois = [
+            {"id": "logo_lock", "kind": "logo", "policy": "preserve", "override": None, "rect": [4, 4, 24, 24]},
+            {"id": "fab_tex", "kind": "fabric", "policy": "texture_allowed", "override": None, "rect": [32, 32, 32, 32]},
+        ]
+        real_zeros = np.zeros
+        full_zero_calls: list[tuple[tuple[int, ...], np.dtype]] = []
+
+        def _spy_zeros(shape, dtype=float, *args, **kwargs):
+            if tuple(shape) == (h, w):
+                full_zero_calls.append((tuple(shape), np.dtype(dtype)))
+            return real_zeros(shape, dtype=dtype, *args, **kwargs)
+
+        with (
+            patch.object(roi_protection, "_DRIFT_STRIP_ROWS", 32),
+            patch.object(roi_protection.np, "zeros", side_effect=_spy_zeros),
+        ):
+            prot_only, prot_receipt = roi_protection.build_roi_protection_masks(
+                base, rois, include_masks=("protected",)
+            )
+            self.assertEqual(full_zero_calls, [])
+
+            edge_only, edge_receipt = roi_protection.build_roi_protection_masks(
+                base, rois, use_sobel_heuristic=False, include_masks=("edge_guard",)
+            )
+            self.assertEqual(full_zero_calls, [((h, w), np.dtype(np.float32))])
+
+        zero_f32 = real_zeros((h, w), dtype=np.float32)
+        zero_u8 = real_zeros((h, w), dtype=np.uint8)
+        ref_masks, ref_receipt = roi_protection.build_roi_protection_masks(
+            base, rois, existing_protected=zero_f32, existing_edge_guard=zero_f32, use_sobel_heuristic=False
+        )
+        np.testing.assert_array_equal(prot_only["protected"], ref_masks["protected"])
+        np.testing.assert_array_equal(edge_only["edge_guard"], ref_masks["edge_guard"])
+        self.assertEqual(prot_receipt, ref_receipt)
+        self.assertEqual(edge_receipt, ref_receipt)
+
+        u8_masks, u8_receipt = roi_protection.build_roi_protection_masks(
+            base, rois, existing_protected=zero_u8, existing_edge_guard=zero_u8, use_sobel_heuristic=True
+        )
+        none_masks, none_receipt = roi_protection.build_roi_protection_masks(
+            base, rois, use_sobel_heuristic=True
+        )
+        for key in ("protected", "edge_guard", "hard_contour", "interior_texture"):
+            np.testing.assert_array_equal(u8_masks[key], none_masks[key])
+        self.assertEqual(u8_receipt, none_receipt)
+
+        with self.assertRaises(ValueError):
+            roi_protection.build_roi_protection_masks(
+                base, rois, existing_protected=np.full((h, w), 1.5, dtype=np.float32)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
