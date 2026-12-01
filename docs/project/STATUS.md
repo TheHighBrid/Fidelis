@@ -1,5 +1,21 @@
 # Current progress and evidence checkpoint
 
+> **198.7 MP `tex_cotton_twill_chino` `RealeSR-general-v3` (`blend0.35`) diagnostic & bounded tiler/blend memory (2026-12-01, `ce11c96` on `main` `23ca4e0`):**
+> Bounded `MultiDiffusionTiler.process` (`fidelis/engine/tiler.py`, row-mapped `np.memmap`
+> above `16 MP` + strip-wise normalization) and `RealESRGANNCNNBackend.restore`
+> (`fidelis/studio/hybrid_texture.py`, 256-row strip `detail_blend_weight` blend) with
+> bitwise-parity tests (`693/693` unit tests, `149/149` pytest suites, `tests/smoke-test.sh`,
+> `tests/test-web-ui.sh`, `git diff --check`). Evaluated `tex_cotton_twill_chino`
+> (`4351×2854 → 17404×11416`, `198.7 MP`, `diagonal_wale` `48.99%` texture ROI) via
+> `scripts/audition-melato.py --backend realesrgan_ncnn --model-id RealeSR-general-v3 --detail-blend-weight 0.35`
+> (`$0` API cost, `1833.92 s`, `2,321,268,736` bytes / ~2.16 GiB peak RSS, `0` swaps).
+> Automated outcome: **`PASS_MATERIAL_DETAIL`** (`drift: PASS`, `194,208` blocks, `0` flagged,
+> `0.0 px` max shift, `0` locked mismatches; `F2` var `1.022967`, midband `1.021798`;
+> `F3` overshoot frac `0.012022`, nyquist gain `0.852485`; `F4` weave orient `0.992923`,
+> FFT `1.0`, energy `1.005467`). Both `17404×11416` PNGs passed `inspect_cached_generated_png(..., verify_crc=True)`.
+> `acceptance_summary.json` stays `overall_status: "failed"` (`unfrozen_diagnostic_no_human_review`,
+> `ballots: []`, `12` cross-split conflicts). [Evidence](checkpoints/2026-12-01-twill-198mp-realesr-blend035.md).
+
 > **Multi-case `RealeSR-general-v3` (`blend0.35`) calibration diagnostic (2026-12-01, clean main `df681e1`):**
 > Evaluated `tex_boucle_tweed` (`895×677 → 3580×2708`, `tweed_dye` `63.93%` texture ROI)
 > and `mac_two_way_brass_zip` (`1066×1600 → 4264×6400`, `zip_teeth` `must_lock_base: true`)
