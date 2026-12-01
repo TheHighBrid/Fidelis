@@ -1,5 +1,20 @@
 # Fresh-context handoff
 
+## Audition streaming PNGs, deferred `bicubic_rgb` & PR #159/#160 landing · 2026-12-01
+
+On `work/resume-20261201` (based on `origin/main` `e8e4308` after landing PR #159
+`e86641c` and PR #160 `e8e4308`), [checkpoint](checkpoints/2026-12-01-audition-streaming-png-and-pr159-160.md)
+records Codacy remediation + merge for PR #159 (streaming zoomed crops & bounded HTML
+report size), rebase + merge for PR #160 (bounded strip/memmap `F2`/`F3` `texture_metrics`),
+and streaming full-frame PNG export (`_write_rgb_png_file` via `write_rgb_png`) +
+deferred `bicubic_rgb` allocation in `fidelis/studio/audition.py` (`698/698` unittest,
+`149/149` pytest, all shell/JS/diff checks, `23.04 MP` end-to-end probe `~775.8 MiB` max RSS).
+`MEL-66` (`F13`) stays `In Progress`; remaining external `E2..E4` gates stay unchanged
+(`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07`
+SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid Clarity/Krea
+comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind ballots,
+`F16` dual-owner release signoff).
+
 ## 198.7 MP twill `RealeSR-general-v3` (`blend0.35`) & bounded tiling · 2026-12-01
 
 On `work/resume-20261201` (`ce11c96`, based on `main` `23ca4e0`), [checkpoint](checkpoints/2026-12-01-twill-198mp-realesr-blend035.md)
