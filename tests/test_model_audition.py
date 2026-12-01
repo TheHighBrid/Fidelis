@@ -725,6 +725,48 @@ class ModelAuditionTests(unittest.TestCase):
                 self.assertEqual(meta["dimensions"], [64, 64])
                 self.assertTrue(meta["iend_complete"])
 
+    def test_render_audition_html_percent_encodes_crop_hrefs(self) -> None:
+        from fidelis.studio.audition import render_audition_html
+
+        arr = np.zeros((8, 8, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report_dir = root / "report"
+            rel_dir = report_dir / "crops" / "case#1?q=1%20 item"
+            ext_dir = root / "external#dir?v=1%2"
+            rel_dir.mkdir(parents=True)
+            ext_dir.mkdir(parents=True)
+
+            rel_cand, rel_bic = rel_dir / "cand#1?x=%20.png", rel_dir / "bic#1?x=%20.png"
+            ext_cand, ext_bic = ext_dir / "ext#cand?.png", ext_dir / "ext#bic?.png"
+            for p in (rel_cand, rel_bic, ext_cand, ext_bic):
+                Image.fromarray(arr).save(p)
+
+            def _crop(region: str, cand: Path, bic: Path) -> dict[str, Any]:
+                return {
+                    "region": region, "kind": "fabric", "zoom_label": "100%",
+                    "width": 8, "height": 8, "candidate_path": str(cand), "bicubic_path": str(bic),
+                }
+
+            report = {
+                "summary": {"total_cases": 1, "passed_cases": 1, "all_passed": True},
+                "cases": [{
+                    "id": "case#1?q=1%20 item",
+                    "outcome": {"outcome": "PASS_MATERIAL_DETAIL", "passed": True, "gate_summary": {}},
+                    "provenance": {"model_id": "test", "backend": "bicubic", "weights_sha256": "0" * 64},
+                    "detail_metrics": {},
+                    "crops": [_crop("rel_roi", rel_cand, rel_bic), _crop("ext_roi", ext_cand, ext_bic)],
+                }],
+            }
+            out_html = report_dir / "audition_report.html"
+            render_audition_html(report, out_html, max_inline_bytes=0, max_total_inline_bytes=0)
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertIn('href="crops/case%231%3Fq%3D1%2520%20item/cand%231%3Fx%3D%2520.png"', html_text)
+            self.assertIn('href="crops/case%231%3Fq%3D1%2520%20item/bic%231%3Fx%3D%2520.png"', html_text)
+            self.assertNotIn('href="crops/case#1', html_text)
+            self.assertIn(f'href="{ext_cand.resolve().as_uri()}"', html_text)
+            self.assertIn(f'href="{ext_bic.resolve().as_uri()}"', html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

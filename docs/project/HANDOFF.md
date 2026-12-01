@@ -1,9 +1,22 @@
 # Fresh-context handoff
 
+## Audition crop-link percent-encoding & `main` (`4aa8881`, PR #161) reconciliation · 2026-12-01
+
+On `work/f13-crop-href-reconcile-20261201` (rebased onto `origin/main` `4aa8881` after PR #161
+merged), fixed PR #159's unresolved P2 finding in `fidelis/studio/audition.py`
+(`_format_crop_href` percent-encodes relative crop links via `urllib.parse.quote(..., safe="/")`)
+with regression coverage in `tests/test_model_audition.py`, and reconciled `STATUS.md`,
+`HANDOFF.md`, and `backlog.json` to `4aa8881` (PR #161). Note `tex_charmeuse_satin`
+(`646.5 MP` at 4×) still requires bounded runner/ROI mask memory or larger disk headroom;
+remaining external `E2..E4` gates stay unchanged (`#134` split/slot reconciliation,
+`mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial
+license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch
+QA, `F13` 30-case blind ballots, `F16` dual-owner release signoff).
+
 ## Audition streaming PNGs, deferred `bicubic_rgb` & PR #159/#160 landing · 2026-12-01
 
-On `work/resume-20261201` (based on `origin/main` `e8e4308` after landing PR #159
-`e86641c` and PR #160 `e8e4308`), [checkpoint](checkpoints/2026-12-01-audition-streaming-png-and-pr159-160.md)
+On `work/resume-20261201` (merged to `main` at `4aa8881`, PR #161, based on `e8e4308` after
+PR #159 `e86641c` and PR #160 `e8e4308`), [checkpoint](checkpoints/2026-12-01-audition-streaming-png-and-pr159-160.md)
 records Codacy remediation + merge for PR #159 (streaming zoomed crops & bounded HTML
 report size), rebase + merge for PR #160 (bounded strip/memmap `F2`/`F3` `texture_metrics`),
 and streaming full-frame PNG export (`_write_rgb_png_file` via `write_rgb_png`) +
