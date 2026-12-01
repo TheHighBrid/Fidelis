@@ -557,6 +557,122 @@ class ModelAuditionTests(unittest.TestCase):
             self.assertIn("cross-split source-SHA conflict", blocked.stderr)
             self.assertFalse((root / "blocked_out" / "audition_report.json").exists())
 
+    def test_streaming_zoomed_crops_match_nearest_bit_for_bit(self) -> None:
+        from fidelis.studio.png import inspect_cached_generated_png
+
+        rng = np.random.default_rng(2026)
+        cand = rng.integers(0, 256, size=(19, 23, 3), dtype=np.uint8)
+        bic = rng.integers(0, 256, size=(19, 23, 3), dtype=np.uint8)
+        rois = [{"id": "weave", "kind": "fabric", "policy": "texture_allowed", "rect": [3, 2, 9, 7]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            crops = generate_side_by_side_crops(
+                cand,
+                bic,
+                rois=rois,
+                output_dir=tmp,
+                case_id="zoom_parity",
+                zoom_factors=(1, 2, 3),
+                roi_space="target",
+            )
+            self.assertEqual(len(crops), 6)
+            for crop in crops:
+                rx, ry, rw, rh = crop["rect"]
+                z = crop["zoom"]
+                for role, src_arr in (("candidate", cand), ("bicubic", bic)):
+                    crop_path = Path(crop[f"{role}_path"])
+                    inspect_cached_generated_png(
+                        crop_path,
+                        expected_size=(rw * z, rh * z),
+                        verify_crc=True,
+                    )
+                    sub = src_arr[ry : ry + rh, rx : rx + rw]
+                    expected = np.asarray(
+                        Image.fromarray(sub).resize((rw * z, rh * z), Image.Resampling.NEAREST),
+                        dtype=np.uint8,
+                    )
+                    with Image.open(crop_path) as im:
+                        actual = np.asarray(im.convert("RGB"), dtype=np.uint8)
+                    np.testing.assert_array_equal(actual, expected)
+
+    def test_render_audition_html_bounds_oversized_and_cumulative_crops(self) -> None:
+        from fidelis.studio.audition import render_audition_html
+
+        rng = np.random.default_rng(99)
+        small_arr = rng.integers(0, 256, size=(8, 8, 3), dtype=np.uint8)
+        large_arr = rng.integers(0, 256, size=(48, 48, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crops_dir = root / "crops" / "c1"
+            crops_dir.mkdir(parents=True)
+
+            s_cand = crops_dir / "small_cand.png"
+            s_bic = crops_dir / "small_bic.png"
+            l_cand = crops_dir / "large_cand.png"
+            l_bic = crops_dir / "large_bic.png"
+            Image.fromarray(small_arr).save(s_cand)
+            Image.fromarray(small_arr).save(s_bic)
+            Image.fromarray(large_arr).save(l_cand)
+            Image.fromarray(large_arr).save(l_bic)
+
+            small_pair_bytes = s_cand.stat().st_size + s_bic.stat().st_size
+            large_max = max(l_cand.stat().st_size, l_bic.stat().st_size)
+            small_max = max(s_cand.stat().st_size, s_bic.stat().st_size)
+            self.assertGreater(large_max, small_max)
+
+            report = {
+                "summary": {"total_cases": 1, "passed_cases": 1, "all_passed": True},
+                "cases": [
+                    {
+                        "id": "c1",
+                        "outcome": {"outcome": "PASS_MATERIAL_DETAIL", "passed": True, "gate_summary": {}},
+                        "provenance": {"model_id": "test", "backend": "bicubic", "weights_sha256": "0" * 64},
+                        "detail_metrics": {},
+                        "crops": [
+                            {
+                                "region": "small_roi",
+                                "kind": "fabric",
+                                "zoom_label": "100%",
+                                "width": 8,
+                                "height": 8,
+                                "candidate_path": str(s_cand),
+                                "bicubic_path": str(s_bic),
+                            },
+                            {
+                                "region": "small_roi_second",
+                                "kind": "fabric",
+                                "zoom_label": "100%",
+                                "width": 8,
+                                "height": 8,
+                                "candidate_path": str(s_cand),
+                                "bicubic_path": str(s_bic),
+                            },
+                            {
+                                "region": "large_roi",
+                                "kind": "full_frame",
+                                "zoom_label": "200%",
+                                "width": 48,
+                                "height": 48,
+                                "candidate_path": str(l_cand),
+                                "bicubic_path": str(l_bic),
+                            },
+                        ],
+                    }
+                ],
+            }
+            out_html = root / "audition_report.html"
+            render_audition_html(
+                report,
+                out_html,
+                max_inline_bytes=small_max,
+                max_total_inline_bytes=small_pair_bytes,
+            )
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertEqual(html_text.count("data:image/png;base64,"), 2)
+            self.assertEqual(html_text.count("Inline base64 preview omitted"), 4)
+            self.assertIn("crops/c1/large_cand.png", html_text)
+            self.assertIn("crops/c1/large_bic.png", html_text)
+            self.assertIn("crops/c1/small_cand.png", html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

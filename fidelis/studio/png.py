@@ -55,13 +55,21 @@ def read_rgb8_png(stream, *, max_pixels=40_000_000, expected_size=None):
         return np.array(image)
 
 
-def write_rgb_png(array, stream, *, max_bytes=None):
-    """Encode RGB or straight-alpha RGBA scanlines without building a full-frame Pillow copy."""
-    if (array.ndim != 3 or array.shape[2] not in (3, 4) or min(array.shape[:2]) < 1
-            or array.dtype not in (np.uint8, np.uint16)):
+def write_rgb_png_rows(rows, *, width, height, channels, dtype, stream, max_bytes=None):
+    """Stream RGB or straight-alpha RGBA scanlines into a PNG without full-frame copies."""
+    dt = np.dtype(dtype)
+    if (
+        int(width) < 1
+        or int(height) < 1
+        or int(channels) not in (3, 4)
+        or dt not in (np.dtype(np.uint8), np.dtype(np.uint16))
+    ):
         raise ValueError("PNG image must have RGB or RGBA uint8/uint16 samples")
-    depth = array.dtype.itemsize * 8
-    color_type = 2 if array.shape[2] == 3 else 6
+    width = int(width)
+    height = int(height)
+    channels = int(channels)
+    depth = dt.itemsize * 8
+    color_type = 2 if channels == 3 else 6
     written = 8
     if max_bytes is not None and written > max_bytes:
         raise ValueError("PNG export exceeds the byte budget")
@@ -75,18 +83,44 @@ def write_rgb_png(array, stream, *, max_bytes=None):
         stream.write(kind)
         stream.write(data)
         stream.write(struct.pack(">I", zlib.crc32(data, zlib.crc32(kind)) & 0xffffffff))
+
     stream.write(b"\x89PNG\r\n\x1a\n")
-    chunk(b"IHDR", struct.pack(">IIBBBBB", array.shape[1], array.shape[0], depth, color_type, 0, 0, 0))
+    chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, 0))
     chunk(b"sRGB", b"\x00")
     compressor = zlib.compressobj(6)
-    for row in array:
+    row_count = 0
+    for row in rows:
+        if row_count >= height:
+            raise ValueError(f"PNG row count exceeds expected height {height}")
+        row_arr = np.asarray(row, dtype=dt)
+        if row_arr.shape != (width, channels):
+            raise ValueError(f"PNG row shape {row_arr.shape} does not match ({width}, {channels})")
         if depth == 16:
-            row = row.astype(">u2", copy=False)
-        encoded = compressor.compress(b"\x00" + row.tobytes())
+            row_arr = row_arr.astype(">u2", copy=False)
+        encoded = compressor.compress(b"\x00" + row_arr.tobytes())
         if encoded:
             chunk(b"IDAT", encoded)
+        row_count += 1
+    if row_count != height:
+        raise ValueError(f"PNG row count {row_count} does not match expected height {height}")
     chunk(b"IDAT", compressor.flush())
     chunk(b"IEND", b"")
+
+
+def write_rgb_png(array, stream, *, max_bytes=None):
+    """Encode RGB or straight-alpha RGBA scanlines without building a full-frame Pillow copy."""
+    if (array.ndim != 3 or array.shape[2] not in (3, 4) or min(array.shape[:2]) < 1
+            or array.dtype not in (np.uint8, np.uint16)):
+        raise ValueError("PNG image must have RGB or RGBA uint8/uint16 samples")
+    write_rgb_png_rows(
+        array,
+        width=array.shape[1],
+        height=array.shape[0],
+        channels=array.shape[2],
+        dtype=array.dtype,
+        stream=stream,
+        max_bytes=max_bytes,
+    )
 
 
 def read_export_pass(path, *, allow_alpha=False, convert_icc=False):
