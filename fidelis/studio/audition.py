@@ -319,6 +319,29 @@ def _render_crop_card(
     return _render_crop_pair_card(region, kind, zoom_label, dims, left, right), 0
 
 
+def _render_case_crops(
+    crops: Sequence[Mapping[str, Any]],
+    *,
+    report_dir: Path,
+    max_inline_bytes: int | None,
+    remaining_inline: int | None,
+) -> tuple[list[str], int | None]:
+    crop_html: list[str] = []
+    for crop in crops:
+        card_html, used_bytes = _render_crop_card(
+            crop,
+            report_dir=report_dir,
+            max_inline_bytes=max_inline_bytes,
+            remaining_inline_bytes=remaining_inline,
+        )
+        if not card_html:
+            continue
+        if remaining_inline is not None:
+            remaining_inline = max(0, remaining_inline - used_bytes)
+        crop_html.append(card_html)
+    return crop_html, remaining_inline
+
+
 def _render_case_section(
     case: Mapping[str, Any],
     *,
@@ -334,20 +357,12 @@ def _render_case_section(
     it = dm.get("interior_texture", {})
     os_r = dm.get("oversharpening_restraint", {})
     gates = outcome.get("gate_summary", {})
-
-    crop_html = []
-    for crop in case.get("crops", []):
-        card_html, used_bytes = _render_crop_card(
-            crop,
-            report_dir=report_dir,
-            max_inline_bytes=max_inline_bytes,
-            remaining_inline_bytes=remaining_inline,
-        )
-        if not card_html:
-            continue
-        if remaining_inline is not None:
-            remaining_inline = max(0, remaining_inline - used_bytes)
-        crop_html.append(card_html)
+    crop_html, remaining_inline = _render_case_crops(
+        case.get("crops", []),
+        report_dir=report_dir,
+        max_inline_bytes=max_inline_bytes,
+        remaining_inline=remaining_inline,
+    )
 
     section = f"""
             <section class="case-section">
