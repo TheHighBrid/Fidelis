@@ -31,6 +31,10 @@ from fidelis.engine.restoration_runner import (
 from fidelis.eval.benchmark_suite import BenchmarkSuite
 from fidelis.eval.comparators import build_blind_pairwise_manifest
 from fidelis.postprocess.roi_protection import VALID_POLICIES, VALID_ROI_KINDS
+from fidelis.studio.png import write_rgb_png_rows
+
+_MAX_INLINE_HTML_PNG_BYTES = 4 * 1024 * 1024
+_MAX_TOTAL_INLINE_HTML_BYTES = 32 * 1024 * 1024
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -122,6 +126,31 @@ def _screened_audition_outcome(detail_metrics, drift_report):
     return outcome
 
 
+def _write_zoomed_crop_png(pixels: np.ndarray, zoom: int, path: Path) -> None:
+    """Write a nearest-neighbor zoomed RGB uint8 PNG row-by-row without full-frame expansion."""
+    arr = _validate_rgb_uint8(pixels, "crop_pixels")
+    z = int(zoom)
+    if z < 1:
+        raise ValueError(f"zoom_factor must be >= 1, got {zoom}")
+    h, w, _ = arr.shape
+
+    def _iter_zoomed_rows():
+        for row in arr:
+            zoomed_row = row if z == 1 else np.repeat(row, z, axis=0)
+            for _ in range(z):
+                yield zoomed_row
+
+    with path.open("wb") as stream:
+        write_rgb_png_rows(
+            _iter_zoomed_rows(),
+            width=w * z,
+            height=h * z,
+            channels=3,
+            dtype=np.uint8,
+            stream=stream,
+        )
+
+
 def generate_side_by_side_crops(
     candidate_rgb: np.ndarray,
     bicubic_rgb: np.ndarray,
@@ -161,11 +190,8 @@ def generate_side_by_side_crops(
             dimensions = (rw * z, rh * z)
             paths = {}
             for role, pixels in (("candidate", cand_crop), ("bicubic", bic_crop)):
-                image = Image.fromarray(pixels)
-                if z != 1:
-                    image = image.resize(dimensions, Image.Resampling.NEAREST)
                 path = out_root / f"{case_id}__{region_id}__{z * 100}pct__{role}.png"
-                image.save(path, format="PNG")
+                _write_zoomed_crop_png(pixels, z, path)
                 paths[role] = str(path)
             crops.append(
                 {
@@ -185,19 +211,101 @@ def generate_side_by_side_crops(
     return crops
 
 
-def _encode_png_b64(path: Path) -> str:
+def _encode_png_b64(path: Path, *, max_bytes: int | None = _MAX_INLINE_HTML_PNG_BYTES) -> str:
     if not path.is_file():
+        return ""
+    if max_bytes is not None and path.stat().st_size > max_bytes:
         return ""
     data = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:image/png;base64,{data}"
 
 
-def render_audition_html(report: Mapping[str, Any], output_html: str | Path) -> Path:
-    """Render an audition_report.json payload into a self-contained HTML inspection report."""
+def _format_crop_href(path: Path, report_dir: Path) -> str:
+    resolved_path = path.resolve()
+    resolved_dir = report_dir.resolve()
+    if resolved_path.is_relative_to(resolved_dir):
+        return resolved_path.relative_to(resolved_dir).as_posix()
+    return resolved_path.as_uri()
+
+
+def _render_crop_card(
+    crop: Mapping[str, Any],
+    *,
+    report_dir: Path,
+    max_inline_bytes: int | None,
+    remaining_inline_bytes: int | None,
+) -> tuple[str, int]:
+    """Render one crop comparison card, linking oversized PNGs instead of inlining."""
+    cand_path = Path(crop["candidate_path"])
+    bic_path = Path(crop["bicubic_path"])
+    if not cand_path.is_file() or not bic_path.is_file():
+        return "", 0
+
+    cand_size = cand_path.stat().st_size
+    bic_size = bic_path.stat().st_size
+    pair_size = cand_size + bic_size
+    fits_per_file = max_inline_bytes is None or (cand_size <= max_inline_bytes and bic_size <= max_inline_bytes)
+    fits_total = remaining_inline_bytes is None or pair_size <= remaining_inline_bytes
+
+    region = html.escape(str(crop["region"]))
+    zoom_label = html.escape(str(crop["zoom_label"]))
+    kind = html.escape(str(crop["kind"]))
+    dims = f"{crop['width']}x{crop['height']}"
+
+    if fits_per_file and fits_total:
+        candidate_b64 = _encode_png_b64(cand_path, max_bytes=max_inline_bytes)
+        bicubic_b64 = _encode_png_b64(bic_path, max_bytes=max_inline_bytes)
+        if candidate_b64 and bicubic_b64:
+            card = f"""
+                <div class="crop-card">
+                  <div class="crop-hdr">
+                    <strong>{region}</strong>
+                    <span>{kind} &bull; {zoom_label} ({dims})</span>
+                  </div>
+                  <div class="crop-pair">
+                    <div class="crop-img-wrap"><strong>Fidelis candidate</strong><img src="{candidate_b64}" alt="{region} {zoom_label} candidate"></div>
+                    <div class="crop-img-wrap"><strong>4x bicubic reference</strong><img src="{bicubic_b64}" alt="{region} {zoom_label} bicubic"></div>
+                  </div>
+                </div>"""
+            return card, pair_size
+
+    cand_href = html.escape(_format_crop_href(cand_path, report_dir), quote=True)
+    bic_href = html.escape(_format_crop_href(bic_path, report_dir), quote=True)
+    card = f"""
+                <div class="crop-card">
+                  <div class="crop-hdr">
+                    <strong>{region}</strong>
+                    <span>{kind} &bull; {zoom_label} ({dims})</span>
+                  </div>
+                  <div class="crop-pair">
+                    <div class="crop-img-wrap crop-omitted">
+                      <strong>Fidelis candidate</strong>
+                      <div class="muted">Inline base64 preview omitted ({cand_size:,} B exceeds inline budget)</div>
+                      <a href="{cand_href}">{html.escape(cand_path.name)}</a>
+                    </div>
+                    <div class="crop-img-wrap crop-omitted">
+                      <strong>4x bicubic reference</strong>
+                      <div class="muted">Inline base64 preview omitted ({bic_size:,} B exceeds inline budget)</div>
+                      <a href="{bic_href}">{html.escape(bic_path.name)}</a>
+                    </div>
+                  </div>
+                </div>"""
+    return card, 0
+
+
+def render_audition_html(
+    report: Mapping[str, Any],
+    output_html: str | Path,
+    *,
+    max_inline_bytes: int | None = _MAX_INLINE_HTML_PNG_BYTES,
+    max_total_inline_bytes: int | None = _MAX_TOTAL_INLINE_HTML_BYTES,
+) -> Path:
+    """Render an audition_report.json payload into a bounded HTML inspection report."""
     out_path = Path(output_html)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     summary = report.get("summary", {})
     cases = report.get("cases", [])
+    remaining_inline = max_total_inline_bytes
 
     case_cards = []
     for case in cases:
@@ -213,25 +321,17 @@ def render_audition_html(report: Mapping[str, Any], output_html: str | Path) -> 
 
         crop_html = []
         for crop in case.get("crops", []):
-            candidate_b64 = _encode_png_b64(Path(crop["candidate_path"]))
-            bicubic_b64 = _encode_png_b64(Path(crop["bicubic_path"]))
-            if not candidate_b64 or not bicubic_b64:
-                continue
-            region = html.escape(str(crop["region"]))
-            zoom_label = html.escape(str(crop["zoom_label"]))
-            crop_html.append(
-                f"""
-                <div class="crop-card">
-                  <div class="crop-hdr">
-                    <strong>{region}</strong>
-                    <span>{html.escape(str(crop['kind']))} &bull; {zoom_label} ({crop['width']}x{crop['height']})</span>
-                  </div>
-                  <div class="crop-pair">
-                    <div class="crop-img-wrap"><strong>Fidelis candidate</strong><img src="{candidate_b64}" alt="{region} {zoom_label} candidate"></div>
-                    <div class="crop-img-wrap"><strong>4x bicubic reference</strong><img src="{bicubic_b64}" alt="{region} {zoom_label} bicubic"></div>
-                  </div>
-                </div>"""
+            card_html, used_bytes = _render_crop_card(
+                crop,
+                report_dir=out_path.parent,
+                max_inline_bytes=max_inline_bytes,
+                remaining_inline_bytes=remaining_inline,
             )
+            if not card_html:
+                continue
+            if remaining_inline is not None:
+                remaining_inline = max(0, remaining_inline - used_bytes)
+            crop_html.append(card_html)
 
         case_cards.append(
             f"""
@@ -281,6 +381,8 @@ def render_audition_html(report: Mapping[str, Any], output_html: str | Path) -> 
   .crop-pair {{ display: flex; gap: 8px; align-items: flex-start; }}
   .crop-img-wrap {{ flex: 1; min-width: 0; overflow: auto; padding: 8px; text-align: center; }}
   .crop-img-wrap img {{ max-width: 100%; height: auto; image-rendering: pixelated; }}
+  .crop-omitted {{ display: flex; flex-direction: column; gap: 6px; padding: 16px 8px; }}
+  .crop-omitted a {{ color: #58a6ff; word-break: break-all; font-size: 12px; }}
 </style>
 </head>
 <body>
