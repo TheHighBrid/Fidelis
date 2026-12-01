@@ -1,5 +1,22 @@
 # Fresh-context handoff
 
+## 198.7 MP twill `RealeSR-general-v3` (`blend0.35`) & bounded tiling · 2026-12-01
+
+On `work/resume-20261201` (`ce11c96`, based on `main` `23ca4e0`), [checkpoint](checkpoints/2026-12-01-twill-198mp-realesr-blend035.md)
+records bounded row-mapped `np.memmap` tiling (`fidelis/engine/tiler.py`) + 256-row strip
+`detail_blend_weight` blending (`fidelis/studio/hybrid_texture.py`) and a `$0`-cost
+`tex_cotton_twill_chino` (`4351×2854 → 17404×11416`, `198.7 MP`, `diagonal_wale` ROI)
+`RealeSR-general-v3` (`detail_blend_weight: 0.35`) diagnostic (`1833.92 s`,
+`2,321,268,736` bytes / ~2.16 GiB peak RSS, `0` swaps). Automated outcome is
+**`PASS_MATERIAL_DETAIL`** (`drift: PASS`, `194,208` blocks, `0` flagged, `0` locked
+mismatches; `F2` var `1.022967`, `F3` overshoot frac `0.012022`, `F4` weave orient
+`0.992923`), while `acceptance_summary.json` stays `overall_status: "failed"`
+(`unfrozen_diagnostic_no_human_review`, `ballots: []`). Remaining external `E2..E4` gates
+stay unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots,
+`F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid
+Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind
+ballots, `F16` dual-owner release signoff).
+
 ## Multi-case `RealeSR-general-v3` (`blend0.35`) calibration · 2026-12-01
 
 On clean `main` `df681e1`, [checkpoint](checkpoints/2026-12-01-boucle-tweed-and-zip-blend035.md)
