@@ -1,5 +1,20 @@
 # Current progress and evidence checkpoint
 
+> **Multi-case `RealeSR-general-v3` (`blend0.35`) calibration diagnostic (2026-12-01, clean main `df681e1`):**
+> Evaluated `tex_boucle_tweed` (`895×677 → 3580×2708`, `tweed_dye` `63.93%` texture ROI)
+> and `mac_two_way_brass_zip` (`1066×1600 → 4264×6400`, `zip_teeth` `must_lock_base: true`)
+> via `scripts/audition-melato.py --backend realesrgan_ncnn --model-id RealeSR-general-v3 --detail-blend-weight 0.35`
+> (`$0` API cost, `135.60 s`, `1,469,677,568` bytes peak RSS, `0` swaps). Automated
+> outcome: **`PASS_MATERIAL_DETAIL`** (`2/2` passed). On `tex_boucle_tweed`, the
+> `blend0.35` interior pass passed all gates (`drift: PASS`, `9,520` blocks, `0` flagged;
+> `F2` var `1.130037`, midband `1.082876`; `F3` overshoot frac `0.022333`, nyquist gain
+> `1.081349`; `F4` weave orient `0.988365`, FFT `0.998667`, energy `1.000976`). On
+> `mac_two_way_brass_zip` (no `texture_allowed` ROIs), guarded `candidate_4x.png`
+> remained bitwise equal to `bicubic_4x.png` (`0` locked mismatches, proving fail-closed
+> unknown-region & locked-ROI preservation while `raw_candidate.npy` is saved separately).
+> `acceptance_summary.json` stays `overall_status: "failed"` (`unfrozen_diagnostic_no_human_review`,
+> `ballots: []`, `12` cross-split conflicts). [Evidence](checkpoints/2026-12-01-boucle-tweed-and-zip-blend035.md).
+
 > **Cashmere blend 0.35 checkpoint replay (#155, 2026-12-01, clean main `f23d8b7`):**
 > After disk headroom recovered to ~17.0 GiB, verified the raw checkpoint hashes
 > (`raw_candidate.npy`, `bicubic_base.npy`, `checkpoint_receipt.json`) and replayed

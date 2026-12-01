@@ -1,5 +1,22 @@
 # Fresh-context handoff
 
+## Multi-case `RealeSR-general-v3` (`blend0.35`) calibration · 2026-12-01
+
+On clean `main` `df681e1`, [checkpoint](checkpoints/2026-12-01-boucle-tweed-and-zip-blend035.md)
+records a zero-cost two-case `RealeSR-general-v3` (`detail_blend_weight: 0.35`) calibration
+diagnostic (`135.60 s`, `1,469,677,568` bytes peak RSS, `0` swaps). `tex_boucle_tweed`
+(`3580×2708`, `tweed_dye` texture ROI) passed all F2/F3/F4 and drift gates
+(`PASS_MATERIAL_DETAIL`, `F2` var `1.130037`, `F3` overshoot frac `0.022333`, `F4` weave
+orient `0.988365`). `mac_two_way_brass_zip` (`4264×6400`, `zip_teeth` `must_lock_base: true`,
+no `texture_allowed` ROI) passed guarded `PASS_MATERIAL_DETAIL` with `candidate_4x.png`
+bitwise equal to `bicubic_4x.png` (`0` locked mismatches, proving fail-closed unknown/locked
+preservation while `raw_candidate.npy` stays preserved separately). `acceptance_summary.json`
+remains `overall_status: "failed"` (`unfrozen_diagnostic_no_human_review`). Remaining
+external `E2..E4` gates stay unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60`
+corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial license clearance,
+`F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case
+blind ballots, `F16` dual-owner release signoff).
+
 ## Cashmere blend 0.35 checkpoint replay · 2026-12-01 · #155
 
 On clean `main` `f23d8b7`, [checkpoint](checkpoints/2026-12-01-cashmere-blend035-replay.md)
