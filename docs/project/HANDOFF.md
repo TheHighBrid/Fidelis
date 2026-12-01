@@ -1,5 +1,19 @@
 # Fresh-context handoff
 
+## Cashmere blend 0.35 checkpoint replay · 2026-12-01 · #155
+
+On clean `main` `f23d8b7`, [checkpoint](checkpoints/2026-12-01-cashmere-blend035-replay.md)
+records hash verification and `--replay-checkpoint-dir` completion (`inference_executed: false`,
+`25.01 s`, `894,484,480` bytes peak RSS) for `tex_cashmere_cable_knit` (`RealeSR-general-v3`,
+`detail_blend_weight: 0.35`). Outcome is `PASS_MATERIAL_DETAIL` (replayed `2700×3600` PNGs
+pixel-identical to interrupted PNGs, `max_abs_diff: 0`), while `acceptance_summary.json`
+stays `overall_status: "failed"` (`unfrozen_diagnostic_no_human_review`). Original failed
+`blend1.0` run and interrupted raw checkpoint directory stay untouched. Remaining external
+`E2..E4` gates (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07`
+SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid Clarity/Krea comparators,
+`F08`/`F15` physical mobile touch QA, `F13` 30-case blind ballots, `F16` dual-owner release
+signoff) remain open.
+
 ## Cashmere rejection and smaller local texture feasibility · 2026-11-28
 
 [Checkpoint](checkpoints/2026-11-28-cashmere-and-local-texture.md) records actual

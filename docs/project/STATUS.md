@@ -1,5 +1,19 @@
 # Current progress and evidence checkpoint
 
+> **Cashmere blend 0.35 checkpoint replay (#155, 2026-12-01, clean main `f23d8b7`):**
+> After disk headroom recovered to ~17.0 GiB, verified the raw checkpoint hashes
+> (`raw_candidate.npy`, `bicubic_base.npy`, `checkpoint_receipt.json`) and replayed
+> the `tex_cashmere_cable_knit` `RealeSR-general-v3` (`detail_blend_weight: 0.35`)
+> evaluation via `--replay-checkpoint-dir` (`inference_executed: false`, `25.01 s`,
+> `894,484,480` bytes peak RSS, `0` swaps). Automated outcome: `PASS_MATERIAL_DETAIL`
+> (`drift: PASS`, `9,605` blocks, `0` flagged, `0.0 px` max shift; `F2` var
+> `1.086588`, midband `1.090657`; `F3` overshoot frac `0.014573`, nyquist gain
+> `0.885539`; `F4` weave orient `0.994047`, FFT `0.999964`, energy `1.011913`),
+> while `acceptance_summary.json` remains `overall_status: "failed"`
+> (`unfrozen_diagnostic_no_human_review`, no human ballots, `12` cross-split
+> conflicts). Original failed `blend1.0` run and interrupted raw checkpoint dir
+> remain preserved untouched. [Evidence](checkpoints/2026-12-01-cashmere-blend035-replay.md).
+
 > **New quality evidence (#152/#153, 2026-11-28, clean main `32eab0f`):** Actual
 > full-resolution RealeSR cashmere calibration run completes in 38.214 s but
 > fails halo/ringing and geometry gates. Separate 2700×3600 baseline/candidate,
