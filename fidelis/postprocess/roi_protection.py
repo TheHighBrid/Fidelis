@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from scipy import ndimage
 
-from fidelis.postprocess.regions import _mask, _rgb, _validate_optional_mask
+from fidelis.postprocess.regions import _rgb, _validate_optional_mask
 
 VALID_ROI_KINDS = (
     "skin",
@@ -127,69 +127,55 @@ def validate_rois(
     return normalized
 
 
-def _roi_lock_masks(norm_rois, shape):
-    roi_locked = np.zeros(shape, dtype=np.float32)
-    explicit_unlock = np.zeros(shape, dtype=bool)
-    locked_ids: list[str] = []
-    unlocked_override_ids: list[str] = []
-    forced_lock_ids: list[str] = []
+_DRIFT_STRIP_ROWS = 256
+_EDGE_GUARD_MEM_THRESHOLD = 16_000_000
 
+
+def _roi_lock_masks_strip(norm_rois, y0: int, y1: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+    rows = y1 - y0
+    roi_locked = np.zeros((rows, width), dtype=bool)
+    explicit_unlock = np.zeros((rows, width), dtype=bool)
     for roi in norm_rois:
         x, y, w, h = roi["rect"]
+        sy0, sy1 = max(y0, y), min(y1, y + h)
+        if sy0 >= sy1:
+            continue
+        area = np.s_[sy0 - y0:sy1 - y0, x:x + w]
         if roi["policy"] == "preserve" and roi["override"] is None:
-            roi_locked[y:y + h, x:x + w] = 1.0
-
+            roi_locked[area] = True
     for roi in norm_rois:
         x, y, w, h = roi["rect"]
+        sy0, sy1 = max(y0, y), min(y1, y + h)
+        if sy0 >= sy1:
+            continue
+        area = np.s_[sy0 - y0:sy1 - y0, x:x + w]
         if roi["override"] == "unlock":
-            roi_locked[y:y + h, x:x + w] = 0.0
-            explicit_unlock[y:y + h, x:x + w] = True
-            unlocked_override_ids.append(roi["id"])
-
+            roi_locked[area] = False
+            explicit_unlock[area] = True
     for roi in norm_rois:
         x, y, w, h = roi["rect"]
+        sy0, sy1 = max(y0, y), min(y1, y + h)
+        if sy0 >= sy1:
+            continue
+        area = np.s_[sy0 - y0:sy1 - y0, x:x + w]
         if roi["override"] == "lock":
-            roi_locked[y:y + h, x:x + w] = 1.0
-            explicit_unlock[y:y + h, x:x + w] = False
-            forced_lock_ids.append(roi["id"])
-
-    for roi in norm_rois:
-        x, y, w, h = roi["rect"]
-        if (
-            (roi["policy"] == "preserve" and roi["override"] is None) or roi["override"] == "lock"
-        ) and np.any(roi_locked[y:y + h, x:x + w] == 1.0):
-            locked_ids.append(roi["id"])
-    return roi_locked, explicit_unlock, locked_ids, unlocked_override_ids, forced_lock_ids
+            roi_locked[area] = True
+            explicit_unlock[area] = False
+    return roi_locked, explicit_unlock
 
 
-def _mask_fraction_ones(mask: np.ndarray) -> float:
-    height = mask.shape[0]
-    ones = 0
-    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
-        y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
-        ones += int(np.count_nonzero(mask[y0:y1] == 1.0))
-    return float(ones) / float(mask.size)
-
-
-def _roi_semantic_masks(
-    norm_rois,
-    roi_locked,
-    explicit_unlock,
-    *,
-    include_hard_contour: bool = True,
-    include_interior_texture: bool = True,
-):
-    shape = roi_locked.shape
-    hard_contour_bool = roi_locked == 1.0
+def _roi_semantic_masks_strip(norm_rois, roi_locked_s, explicit_unlock_s, y0: int, y1: int) -> tuple[np.ndarray, np.ndarray]:
+    shape = roi_locked_s.shape
+    hard_contour = roi_locked_s.copy()
     for roi in norm_rois:
         if roi["kind"] in HARD_CONTOUR_ROI_KINDS and roi["override"] != "unlock":
             x, y, w, h = roi["rect"]
-            hard_contour_bool[y:y + h, x:x + w] = True
-    hard_contour_bool &= ~explicit_unlock
-    hard_contour_fraction = round(float(np.count_nonzero(hard_contour_bool)) / float(roi_locked.size), 6)
-    hard_contour = hard_contour_bool.astype(np.float32) if include_hard_contour else None
+            sy0, sy1 = max(y0, y), min(y1, y + h)
+            if sy0 < sy1:
+                hard_contour[sy0 - y0:sy1 - y0, x:x + w] = True
+    hard_contour &= ~explicit_unlock_s
 
-    interior_texture_bool = np.zeros(shape, dtype=bool)
+    interior_texture = np.zeros(shape, dtype=bool)
     for roi in norm_rois:
         if (
             roi["kind"] in INTERIOR_TEXTURE_ROI_KINDS
@@ -197,145 +183,364 @@ def _roi_semantic_masks(
             and roi["override"] != "lock"
         ):
             x, y, w, h = roi["rect"]
-            interior_texture_bool[y:y + h, x:x + w] = True
-    interior_texture_bool &= ~hard_contour_bool
-    del hard_contour_bool
-    interior_texture_fraction = round(float(np.count_nonzero(interior_texture_bool)) / float(roi_locked.size), 6)
-    interior_texture = interior_texture_bool.astype(np.float32) if include_interior_texture else None
-    return hard_contour, hard_contour_fraction, interior_texture, interior_texture_fraction, interior_texture_bool
+            sy0, sy1 = max(y0, y), min(y1, y + h)
+            if sy0 < sy1:
+                interior_texture[sy0 - y0:sy1 - y0, x:x + w] = True
+    interior_texture &= ~hard_contour
+    return hard_contour, interior_texture
 
 
-_DRIFT_STRIP_ROWS = 256
+def _roi_texture_allowed_strip(norm_rois, y0: int, y1: int, width: int) -> np.ndarray:
+    texture_allowed = np.zeros((y1 - y0, width), dtype=bool)
+    for roi in norm_rois:
+        x, y, w, h = roi["rect"]
+        sy0, sy1 = max(y0, y), min(y1, y + h)
+        if sy0 >= sy1:
+            continue
+        area = np.s_[sy0 - y0:sy1 - y0, x:x + w]
+        if roi["policy"] == "texture_allowed" and roi["override"] != "lock":
+            texture_allowed[area] = True
+    for override, allowed in (("unlock", True), ("lock", False)):
+        for roi in norm_rois:
+            if roi["override"] == override:
+                x, y, w, h = roi["rect"]
+                sy0, sy1 = max(y0, y), min(y1, y + h)
+                if sy0 < sy1:
+                    texture_allowed[sy0 - y0:sy1 - y0, x:x + w] = allowed
+    return texture_allowed
 
 
-def _fill_sobel_magnitude(base_rgb: np.ndarray, out: np.ndarray) -> None:
+def _roi_locked_box(norm_rois, x: int, y: int, w: int, h: int) -> np.ndarray:
+    locked_strip, _ = _roi_lock_masks_strip(norm_rois, y, y + h, x + w)
+    return locked_strip[:, x:x + w]
+
+
+def _sobel_mag_strip(base_rgb: np.ndarray, y0: int, y1: int) -> np.ndarray:
     height = base_rgb.shape[0]
+    sy0 = max(0, y0 - 1)
+    sy1 = min(height, y1 + 1)
+    lum_s = _luminance(base_rgb[sy0:sy1])
+    gx_s = ndimage.sobel(lum_s, axis=1)
+    gy_s = ndimage.sobel(lum_s, axis=0)
+    return np.sqrt(gx_s * gx_s + gy_s * gy_s)[y0 - sy0:y1 - sy0]
+
+
+def _percentile_lerp_f32(v_lo: np.float32, v_hi: np.float32, idx: float) -> float:
+    lo = int(np.floor(idx))
+    t = np.float32(idx - lo)
+    diff = np.float32(v_hi - v_lo)
+    if t >= np.float32(0.5):
+        return float(np.float32(v_hi - diff * np.float32(1.0 - t)))
+    return float(np.float32(v_lo + diff * t))
+
+
+_MAX_PERCENTILE_SAMPLES = 1_000_000
+
+
+def _sobel_window_hist(
+    base_rgb: np.ndarray, lo_val: float, hi_val: float, bins: int
+) -> tuple[np.ndarray, int, float, float, int]:
+    height = base_rgb.shape[0]
+    hist = np.zeros(bins, dtype=np.int64)
+    span = hi_val - lo_val
+    count_below = 0
+    win_count = 0
+    win_min = float("inf")
+    win_max = float("-inf")
     for y0 in range(0, height, _DRIFT_STRIP_ROWS):
-        y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
-        sy0 = max(0, y0 - 1)
-        sy1 = min(height, y1 + 1)
-        lum_s = _luminance(base_rgb[sy0:sy1])
-        gx_s = ndimage.sobel(lum_s, axis=1)
-        gy_s = ndimage.sobel(lum_s, axis=0)
-        mag_s = np.sqrt(gx_s * gx_s + gy_s * gy_s)
-        out[y0:y1] = mag_s[y0 - sy0:y1 - sy0]
+        mag_s = _sobel_mag_strip(base_rgb, y0, min(height, y0 + _DRIFT_STRIP_ROWS))
+        count_below += int(np.count_nonzero(mag_s < lo_val))
+        in_win = mag_s[(mag_s >= lo_val) & (mag_s <= hi_val)]
+        if in_win.size:
+            win_count += int(in_win.size)
+            win_min = min(win_min, float(in_win.min()))
+            win_max = max(win_max, float(in_win.max()))
+            if span > 0.0:
+                scaled = np.clip(
+                    np.floor(((in_win - lo_val) / span) * (bins - 1)).astype(np.int64), 0, bins - 1
+                )
+                hist += np.bincount(scaled, minlength=bins)
+    return hist, count_below, win_min, win_max, win_count
 
 
-def _roi_edge_guard(
-    base_rgb,
-    existing_edge_guard,
-    use_sobel_heuristic,
-    sobel_strength,
-    max_sobel_guard,
-    explicit_unlock,
-    interior_texture_bool,
-):
-    shape = base_rgb.shape[:2]
-    if not use_sobel_heuristic:
-        if existing_edge_guard is None:
-            return np.zeros(shape, dtype=np.float32)
-        return np.array(existing_edge_guard, dtype=np.float32, copy=True)
+def _pivot_partition_stats(base_rgb: np.ndarray, pivot: float) -> tuple[int, int, np.float32 | None, np.float32 | None]:
+    height = base_rgb.shape[0]
+    lt_count = eq_count = 0
+    max_lt: np.float32 | None = None
+    min_gt: np.float32 | None = None
+    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+        mag_s = _sobel_mag_strip(base_rgb, y0, min(height, y0 + _DRIFT_STRIP_ROWS))
+        lt_mask = mag_s < pivot
+        lt_n = int(np.count_nonzero(lt_mask))
+        lt_count += lt_n
+        if lt_n:
+            strip_max_lt = mag_s[lt_mask].max()
+            max_lt = strip_max_lt if max_lt is None or strip_max_lt > max_lt else max_lt
+        eq_count += int(np.count_nonzero(mag_s == pivot))
+        gt_mask = mag_s > pivot
+        if np.any(gt_mask):
+            strip_min_gt = mag_s[gt_mask].min()
+            min_gt = strip_min_gt if min_gt is None or strip_min_gt < min_gt else min_gt
+    return lt_count, eq_count, max_lt, min_gt
 
-    height = shape[0]
-    strength = float(sobel_strength)
-    max_guard = float(max_sobel_guard)
-    if existing_edge_guard is None:
-        edge_guard = np.empty(shape, dtype=np.float32)
-        _fill_sobel_magnitude(base_rgb, edge_guard)
-        ref_scale = max(float(np.percentile(edge_guard, 95)), 25.0)
+
+def _resolve_sobel_plateau(
+    base_rgb: np.ndarray, lo_val: float, hi_val: float, k0: int, k1: int, idx: float
+) -> float:
+    height = base_rgb.shape[0]
+    while lo_val < hi_val:
+        pivot: float | None = None
+        for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+            mag_s = _sobel_mag_strip(base_rgb, y0, min(height, y0 + _DRIFT_STRIP_ROWS))
+            in_win = mag_s[(mag_s >= lo_val) & (mag_s <= hi_val)]
+            if in_win.size:
+                vals, counts = np.unique(in_win, return_counts=True)
+                pivot = float(vals[int(np.argmax(counts))])
+                break
+        if pivot is None:
+            return lo_val
+        lt_count, eq_count, max_lt, min_gt = _pivot_partition_stats(base_rgb, pivot)
+        pivot_f32 = np.float32(pivot)
+        if lt_count <= k0 and k1 < lt_count + eq_count:
+            return float(pivot_f32)
+        if k0 == lt_count - 1 and k1 == lt_count and max_lt is not None:
+            return _percentile_lerp_f32(max_lt, pivot_f32, idx)
+        if k0 == lt_count + eq_count - 1 and k1 == lt_count + eq_count and min_gt is not None:
+            return _percentile_lerp_f32(pivot_f32, min_gt, idx)
+        if k1 < lt_count and max_lt is not None:
+            hi_val = float(max_lt)
+        elif min_gt is not None:
+            lo_val = float(min_gt)
+        else:
+            return float(pivot_f32)
+    return lo_val
+
+
+def _bounded_sobel_percentile_95(base_rgb: np.ndarray) -> float:
+    height, width = base_rgb.shape[:2]
+    total = height * width
+    lo_val, hi_val = float("inf"), float("-inf")
+    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+        mag_s = _sobel_mag_strip(base_rgb, y0, min(height, y0 + _DRIFT_STRIP_ROWS))
+        lo_val = min(lo_val, float(mag_s.min()))
+        hi_val = max(hi_val, float(mag_s.max()))
+    if lo_val == hi_val:
+        return lo_val
+    idx = 0.95 * (total - 1)
+    k0, k1 = int(np.floor(idx)), int(np.ceil(idx))
+    bins = 65536
+    for _ in range(6):
+        hist, count_below, win_min, win_max, win_count = _sobel_window_hist(base_rgb, lo_val, hi_val, bins)
+        if win_count == 0 or win_min == win_max:
+            return win_min if win_count else lo_val
+        span = hi_val - lo_val
+        cdf = np.cumsum(hist)
+        b0 = min(int(np.searchsorted(cdf, (k0 - count_below) + 1, side="left")), bins - 1)
+        b1 = min(int(np.searchsorted(cdf, (k1 - count_below) + 1, side="left")), bins - 1)
+        step = span / (bins - 1)
+        new_lo = max(win_min, lo_val + (b0 - 0.5) * step) if b0 > 0 else win_min
+        new_hi = min(win_max, lo_val + (b1 + 1.5) * step)
+        win_slice = int(cdf[b1]) - (int(cdf[b0 - 1]) if b0 > 0 else 0)
+        lo_val, hi_val = new_lo, new_hi
+        if win_slice <= _MAX_PERCENTILE_SAMPLES or hi_val <= lo_val:
+            break
+    samples: list[np.ndarray] = []
+    exact_below = 0
+    collected = 0
+    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+        mag_s = _sobel_mag_strip(base_rgb, y0, min(height, y0 + _DRIFT_STRIP_ROWS))
+        exact_below += int(np.count_nonzero(mag_s < lo_val))
+        in_win = mag_s[(mag_s >= lo_val) & (mag_s <= hi_val)]
+        if in_win.size:
+            collected += int(in_win.size)
+            if collected > _MAX_PERCENTILE_SAMPLES:
+                del samples
+                return _resolve_sobel_plateau(base_rgb, lo_val, hi_val, k0, k1, idx)
+            samples.append(in_win)
+    if not samples:
+        return lo_val
+    merged = np.sort(np.concatenate(samples))
+    v0 = merged[min(max(k0 - exact_below, 0), merged.size - 1)]
+    v1 = merged[min(max(k1 - exact_below, 0), merged.size - 1)]
+    return _percentile_lerp_f32(v0, v1, idx)
+
+
+def compute_sobel_ref_scale(base_rgb: np.ndarray) -> float:
+    """Compute the 95th-percentile Sobel luminance magnitude reference scale."""
+    height, width = base_rgb.shape[:2]
+    if height * width <= _EDGE_GUARD_MEM_THRESHOLD:
+        mag = np.empty((height, width), dtype=np.float32)
         for y0 in range(0, height, _DRIFT_STRIP_ROWS):
             y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
-            strip = np.clip((edge_guard[y0:y1] / ref_scale) * strength, 0.0, max_guard).astype(np.float32)
-            strip[explicit_unlock[y0:y1] | interior_texture_bool[y0:y1]] = 0.0
-            edge_guard[y0:y1] = strip
-        return edge_guard
+            mag[y0:y1] = _sobel_mag_strip(base_rgb, y0, y1)
+        return max(float(np.percentile(mag, 95)), 25.0)
+    return max(_bounded_sobel_percentile_95(base_rgb), 25.0)
 
-    edge_guard = np.array(existing_edge_guard, dtype=np.float32, copy=True)
-    mag = np.empty(shape, dtype=np.float32)
-    _fill_sobel_magnitude(base_rgb, mag)
-    ref_scale = max(float(np.percentile(mag, 95)), 25.0)
+
+def _roi_edge_guard(base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard, suppress):
+    edge_guard = (
+        np.zeros(base_rgb.shape[:2], dtype=np.float32)
+        if user_edge_guard is None
+        else np.array(user_edge_guard, dtype=np.float32, copy=True)
+    )
+    if not use_sobel_heuristic:
+        return edge_guard
+    height, width = base_rgb.shape[:2]
+    strength = float(sobel_strength)
+    max_guard = float(max_sobel_guard)
+    if height * width <= _EDGE_GUARD_MEM_THRESHOLD:
+        mag = np.empty((height, width), dtype=np.float32)
+        for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+            y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+            mag[y0:y1] = _sobel_mag_strip(base_rgb, y0, y1)
+        ref_scale = max(float(np.percentile(mag, 95)), 25.0)
+        for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+            y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+            strip = np.clip((mag[y0:y1] / ref_scale) * strength, 0.0, max_guard).astype(np.float32)
+            strip[suppress[y0:y1]] = 0.0
+            np.maximum(edge_guard[y0:y1], strip, out=edge_guard[y0:y1])
+        return edge_guard
+    ref_scale = compute_sobel_ref_scale(base_rgb)
     for y0 in range(0, height, _DRIFT_STRIP_ROWS):
         y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
-        strip = np.clip((mag[y0:y1] / ref_scale) * strength, 0.0, max_guard).astype(np.float32)
-        strip[explicit_unlock[y0:y1] | interior_texture_bool[y0:y1]] = 0.0
+        mag_s = _sobel_mag_strip(base_rgb, y0, y1)
+        strip = np.clip((mag_s / ref_scale) * strength, 0.0, max_guard).astype(np.float32)
+        strip[suppress[y0:y1]] = 0.0
         np.maximum(edge_guard[y0:y1], strip, out=edge_guard[y0:y1])
     return edge_guard
 
 
-def _roi_metadata(norm_rois, roi_locked):
-    hard_contour_roi_ids: list[str] = []
-    interior_texture_roi_ids: list[str] = []
-    texture_allowed_roi_ids: list[str] = []
-    roi_summary: list[dict[str, Any]] = []
-    for roi in norm_rois:
-        x, y, w, h = roi["rect"]
+def _collect_roi_receipt_stats(norm_rois, shape, existing_protected=None):
+    height, width = shape
+    total_px = max(height * width, 1)
+    locked_px = hard_px = interior_px = 0
+    roi_locked_flags = [False] * len(norm_rois)
+    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+        y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+        roi_locked_s, explicit_unlock_s = _roi_lock_masks_strip(norm_rois, y0, y1, width)
+        hard_s, interior_s = _roi_semantic_masks_strip(norm_rois, roi_locked_s, explicit_unlock_s, y0, y1)
+        if existing_protected is not None:
+            prot_s = (existing_protected[y0:y1] == 1.0) | roi_locked_s
+        else:
+            prot_s = roi_locked_s
+        locked_px += int(np.count_nonzero(prot_s))
+        hard_px += int(np.count_nonzero(hard_s))
+        interior_px += int(np.count_nonzero(interior_s))
+        for idx, roi in enumerate(norm_rois):
+            if roi_locked_flags[idx]:
+                continue
+            rx, ry, rw, rh = roi["rect"]
+            sy0, sy1 = max(y0, ry), min(y1, ry + rh)
+            if sy0 < sy1 and np.any(roi_locked_s[sy0 - y0:sy1 - y0, rx:rx + rw]):
+                roi_locked_flags[idx] = True
+    return {
+        "locked_fraction": round(locked_px / total_px, 6),
+        "hard_contour_fraction": round(hard_px / total_px, 6),
+        "interior_texture_fraction": round(interior_px / total_px, 6),
+        "has_interior_texture": interior_px > 0,
+        "roi_locked_flags": roi_locked_flags,
+    }
+
+
+def _summarize_rois(norm_rois, flags):
+    lists = {
+        "locked": [], "unlocked": [], "forced": [],
+        "hard": [], "interior": [], "texture_allowed": [], "summary": [],
+    }
+    for roi, eff_locked in zip(norm_rois, flags):
+        if roi["override"] == "unlock":
+            lists["unlocked"].append(roi["id"])
+        elif roi["override"] == "lock":
+            lists["forced"].append(roi["id"])
+        if ((roi["policy"] == "preserve" and roi["override"] is None) or roi["override"] == "lock") and eff_locked:
+            lists["locked"].append(roi["id"])
         role = classify_roi_role(roi["kind"])
         if role == "hard_contour":
-            hard_contour_roi_ids.append(roi["id"])
+            lists["hard"].append(roi["id"])
         elif role == "interior_texture":
-            interior_texture_roi_ids.append(roi["id"])
+            lists["interior"].append(roi["id"])
         if roi["policy"] == "texture_allowed":
-            texture_allowed_roi_ids.append(roi["id"])
-        roi_summary.append(
-            {
-                "id": roi["id"],
-                "kind": roi["kind"],
-                "role": role,
-                "policy": roi["policy"],
-                "override": roi["override"],
-                "effective_locked": bool(np.any(roi_locked[y:y + h, x:x + w] == 1.0)),
-                "rect": roi["rect"],
-            }
-        )
-    return hard_contour_roi_ids, interior_texture_roi_ids, texture_allowed_roi_ids, roi_summary
+            lists["texture_allowed"].append(roi["id"])
+        lists["summary"].append({
+            "id": roi["id"], "kind": roi["kind"], "role": role,
+            "policy": roi["policy"], "override": roi["override"],
+            "effective_locked": eff_locked, "rect": roi["rect"],
+        })
+    return lists
 
 
-def _build_protection_receipt(
-    dimensions: list[int],
-    roi_count: int,
-    protected: np.ndarray,
-    lock_info: tuple[list[str], list[str], list[str]],
-    semantic_info: tuple[list[str], list[str], list[str], float, float, list[dict[str, Any]]],
-    sobel_info: tuple[bool, bool],
+def build_roi_guard_receipt(
+    rois: Sequence[dict[str, Any]],
+    shape: tuple[int, int],
+    *,
+    use_sobel_heuristic: bool = False,
+    existing_protected: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    locked_ids, forced_lock_ids, unlocked_override_ids = lock_info
-    hard_ids, interior_ids, allowed_ids, hard_frac, interior_frac, roi_summary = semantic_info
-    use_sobel_heuristic, sobel_suppressed = sobel_info
+    """Build the ROI protection receipt in bounded strip memory without allocating masks."""
+    height, width = int(shape[0]), int(shape[1])
+    norm_rois = validate_rois(rois, (height, width))
+    stats = _collect_roi_receipt_stats(norm_rois, (height, width), existing_protected=existing_protected)
+    lists = _summarize_rois(norm_rois, stats["roi_locked_flags"])
     return {
         "schema_version": 1,
-        "dimensions": dimensions,
-        "roi_count": roi_count,
-        "locked_roi_ids": locked_ids,
-        "forced_lock_override_ids": forced_lock_ids,
-        "unlocked_override_ids": unlocked_override_ids,
-        "locked_fraction": round(_mask_fraction_ones(protected), 6),
+        "dimensions": [width, height],
+        "roi_count": len(norm_rois),
+        "locked_roi_ids": lists["locked"],
+        "forced_lock_override_ids": lists["forced"],
+        "unlocked_override_ids": lists["unlocked"],
+        "locked_fraction": stats["locked_fraction"],
         "sobel_heuristic_enabled": bool(use_sobel_heuristic),
         "sobel_is_semantic_proof": False,
         "sobel_notice": (
             "Sobel luminance gradient is a contrast heuristic only (it also fires on skin "
             "pores/fabric weave and misses low-contrast hardware); it is not semantic proof."
         ),
-        "hard_contour_roi_ids": hard_ids,
-        "interior_texture_roi_ids": interior_ids,
-        "texture_allowed_roi_ids": allowed_ids,
-        "hard_contour_fraction": hard_frac,
-        "interior_texture_fraction": interior_frac,
-        "sobel_suppressed_in_interior_texture": sobel_suppressed,
-        "roi_summary": roi_summary,
+        "hard_contour_roi_ids": lists["hard"],
+        "interior_texture_roi_ids": lists["interior"],
+        "texture_allowed_roi_ids": lists["texture_allowed"],
+        "hard_contour_fraction": stats["hard_contour_fraction"],
+        "interior_texture_fraction": stats["interior_texture_fraction"],
+        "sobel_suppressed_in_interior_texture": bool(use_sobel_heuristic and stats["has_interior_texture"]),
+        "roi_summary": lists["summary"],
     }
 
 
-def _merge_protected_strip(roi_locked: np.ndarray, user_protected: np.ndarray | None) -> np.ndarray:
-    if user_protected is not None:
-        height = roi_locked.shape[0]
-        for y0 in range(0, height, _DRIFT_STRIP_ROWS):
-            y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
-            np.maximum(
-                roi_locked[y0:y1],
-                user_protected[y0:y1].astype(np.float32, copy=False),
-                out=roi_locked[y0:y1],
-            )
-    return roi_locked
+def _populate_roi_mask_planes(
+    norm_rois,
+    user_protected,
+    shape,
+    *,
+    include_protected: bool = True,
+    include_hard_contour: bool = True,
+    include_interior_texture: bool = True,
+    include_suppress: bool = True,
+):
+    height, width = shape
+    protected = np.empty(shape, dtype=np.float32) if include_protected else None
+    hard_contour = np.empty(shape, dtype=np.float32) if include_hard_contour else None
+    interior_texture = np.empty(shape, dtype=np.float32) if include_interior_texture else None
+    suppress = np.zeros(shape, dtype=bool) if include_suppress else None
+    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+        y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+        roi_locked_s, explicit_unlock_s = _roi_lock_masks_strip(norm_rois, y0, y1, width)
+        if protected is not None:
+            if user_protected is not None:
+                np.maximum(
+                    user_protected[y0:y1].astype(np.float32, copy=False),
+                    roi_locked_s.astype(np.float32),
+                    out=protected[y0:y1],
+                )
+            else:
+                protected[y0:y1] = roi_locked_s
+        if hard_contour is not None or interior_texture is not None or suppress is not None:
+            hard_s, interior_s = _roi_semantic_masks_strip(norm_rois, roi_locked_s, explicit_unlock_s, y0, y1)
+            if hard_contour is not None:
+                hard_contour[y0:y1] = hard_s.astype(np.float32)
+            if interior_texture is not None:
+                interior_texture[y0:y1] = interior_s.astype(np.float32)
+            if suppress is not None:
+                suppress[y0:y1] = explicit_unlock_s | interior_s
+    return protected, hard_contour, interior_texture, suppress
 
 
 def build_roi_protection_masks(
@@ -352,48 +557,36 @@ def build_roi_protection_masks(
     """Build explicit ROI protection masks while preserving override precedence."""
     base_rgb = _rgb(base, "base")
     shape = base_rgb.shape[:2]
-    height, width = shape
     norm_rois = validate_rois(rois, shape)
     user_protected = _validate_optional_mask(existing_protected, shape, "existing_protected")
     user_edge_guard = _validate_optional_mask(existing_edge_guard, shape, "existing_edge_guard")
     if not 0.0 <= float(sobel_strength) <= 1.0 or not 0.0 <= float(max_sobel_guard) < 1.0:
         raise ValueError("sobel_strength must be in [0, 1] and max_sobel_guard in [0, 1)")
-
     wanted = (
         {"protected", "edge_guard", "hard_contour", "interior_texture"}
         if include_masks is None
         else set(include_masks)
     )
-    roi_locked, explicit_unlock, locked_ids, unlocked_override_ids, forced_lock_ids = _roi_lock_masks(norm_rois, shape)
-    hard_contour, hard_frac, interior_texture, interior_frac, interior_texture_bool = _roi_semantic_masks(
-        norm_rois, roi_locked, explicit_unlock,
+    need_edge = "edge_guard" in wanted
+    protected, hard_contour, interior_texture, suppress = _populate_roi_mask_planes(
+        norm_rois, user_protected, shape,
+        include_protected="protected" in wanted,
         include_hard_contour="hard_contour" in wanted,
         include_interior_texture="interior_texture" in wanted,
+        include_suppress=need_edge and bool(use_sobel_heuristic),
     )
     edge_guard = (
-        _roi_edge_guard(
-            base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard,
-            explicit_unlock, interior_texture_bool,
-        ) if "edge_guard" in wanted else None
+        _roi_edge_guard(base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard, suppress)
+        if need_edge else None
     )
-    sobel_suppressed = bool(use_sobel_heuristic and np.any(interior_texture_bool))
-    del explicit_unlock, interior_texture_bool
-
-    hard_ids, interior_ids, allowed_ids, roi_summary = _roi_metadata(norm_rois, roi_locked)
-    protected = _merge_protected_strip(roi_locked, user_protected)
-    receipt = _build_protection_receipt(
-        [width, height],
-        len(norm_rois),
-        protected,
-        (locked_ids, forced_lock_ids, unlocked_override_ids),
-        (hard_ids, interior_ids, allowed_ids, hard_frac, interior_frac, roi_summary),
-        (use_sobel_heuristic, sobel_suppressed),
+    receipt = build_roi_guard_receipt(
+        norm_rois, shape, use_sobel_heuristic=use_sobel_heuristic, existing_protected=user_protected
     )
-    masks_out = {k: v for k, v in (
-        ("protected", protected), ("edge_guard", edge_guard),
-        ("hard_contour", hard_contour), ("interior_texture", interior_texture),
-    ) if v is not None}
-    return masks_out, receipt
+    masks = {
+        "protected": protected, "edge_guard": edge_guard,
+        "hard_contour": hard_contour, "interior_texture": interior_texture,
+    }
+    return {k: v for k, v in masks.items() if k in wanted and v is not None}, receipt
 
 
 def _estimate_patch_shift(
@@ -545,33 +738,14 @@ class _DriftWindow:
         return dx, dy, improvement, coherence
 
 
-def _drift_roi_maps(rois, shape):
-    locked = np.zeros(shape, dtype=bool)
-    texture_allowed = np.zeros(shape, dtype=bool)
-    for roi in rois:
-        x, y, w, h = roi["rect"]
-        area = np.s_[y:y + h, x:x + w]
-        if roi["policy"] == "preserve" and roi["override"] is None:
-            locked[area] = True
-        elif roi["policy"] == "texture_allowed" and roi["override"] != "lock":
-            texture_allowed[area] = True
-    for override, lock in (("unlock", False), ("lock", True)):
-        for roi in rois:
-            if roi["override"] == override:
-                x, y, w, h = roi["rect"]
-                locked[y:y + h, x:x + w] = lock
-                texture_allowed[y:y + h, x:x + w] = not lock
-    return locked, texture_allowed
-
-
-def _coherence_flag(images, texture_allowed, area, coherence, minimum):
-    if coherence is None or coherence >= minimum or np.any(texture_allowed[area]):
+def _coherence_flag(images, texture_allowed_s, prot_s, x0, x1, coherence, minimum):
+    if coherence is None or coherence >= minimum or np.any(texture_allowed_s[:, x0:x1]):
         return False
-    unlocked = images.protected is not None and not np.any(images.protected[area] == 1.0)
+    unlocked = prot_s is not None and not np.any(prot_s[:, x0:x1])
     return not (images.master is not None and unlocked)
 
 
-def _screen_blocks(images, texture_allowed, settings, *, include_drift_guard_mask: bool = True):
+def _screen_blocks(images, norm_rois, settings, *, include_drift_guard_mask=True, lock_from_rois=False):
     height, width = images.base.shape[:2]
     guard = np.zeros((height, width), dtype=np.float32) if include_drift_guard_mask else None
     step = min(settings.block_size, height, width)
@@ -583,11 +757,16 @@ def _screen_blocks(images, texture_allowed, settings, *, include_drift_guard_mas
         if y1 - y0 < 3:
             continue
         window = images.make_window(y0, 0, y1, width, settings.search_radius)
+        texture_allowed_s = _roi_texture_allowed_strip(norm_rois, y0, y1, width)
+        prot_s = None
+        if images.protected is not None:
+            prot_s = images.protected[y0:y1] == 1.0
+        elif lock_from_rois:
+            prot_s, _ = _roi_lock_masks_strip(norm_rois, y0, y1, width)
         for x0 in range(0, width, step):
             x1 = min(width, x0 + step)
             if x1 - x0 < 3:
                 continue
-            area = np.s_[y0:y1, x0:x1]
             dx, dy, _, coherence = window.measure((y0, x0, y1, x1), settings.search_radius)
             shift = float(np.hypot(dx, dy))
             evaluated += 1
@@ -595,32 +774,36 @@ def _screen_blocks(images, texture_allowed, settings, *, include_drift_guard_mas
                 coherence_values.append(coherence)
             max_shift = max(max_shift, shift)
             if shift >= settings.shift_warn_px or _coherence_flag(
-                images, texture_allowed, area, coherence, settings.min_edge_coherence
+                images, texture_allowed_s, prot_s, x0, x1, coherence, settings.min_edge_coherence
             ):
                 flagged += 1
                 if guard is not None:
                     severe = shift >= settings.shift_fail_px or (
                         coherence is not None and coherence < settings.min_edge_coherence - 0.15
                     )
+                    area = np.s_[y0:y1, x0:x1]
                     guard[area] = max(float(guard[area].max()), 1.0 if severe else 0.6)
-    out = {
+    result = {
         "blocks_evaluated": evaluated, "blocks_flagged": flagged,
         "max_block_shift_px": max_shift,
         "min_block_coherence": round(min(coherence_values), 4) if coherence_values else None,
     }
     if guard is not None:
-        out["drift_guard_mask"] = guard
-    return out
+        result["drift_guard_mask"] = guard
+    return result
 
 
-def _locked_mismatches(images):
-    if images.master is None or images.protected is None:
+def _locked_mismatches(images, norm_rois, *, lock_from_rois=False):
+    if images.master is None or (images.protected is None and not lock_from_rois):
         return 0
-    height = images.base.shape[0]
+    height, width = images.base.shape[:2]
     mismatches = 0
     for y0 in range(0, height, _DRIFT_STRIP_ROWS):
         y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
-        locked = images.protected[y0:y1] == 1.0
+        if images.protected is not None:
+            locked = images.protected[y0:y1] == 1.0
+        else:
+            locked, _ = _roi_lock_masks_strip(norm_rois, y0, y1, width)
         if np.any(locked):
             mismatches += int(np.sum(np.any(images.master[y0:y1][locked] != images.base[y0:y1][locked], axis=-1)))
     return mismatches
@@ -637,7 +820,7 @@ def _roi_status(expected_locked, master_diff, shift, coherence, texture_allowed,
     return "LOCKED_EXACT" if expected_locked and master_diff == 0 else "PASS"
 
 
-def _screen_roi(images, roi, roi_locked, settings):
+def _screen_roi(images, roi, norm_rois, settings):
     x, y, w, h = roi["rect"]
     area = np.s_[y:y + h, x:x + w]
     window = images.make_window(y, x, y + h, x + w, settings.search_radius)
@@ -645,7 +828,7 @@ def _screen_roi(images, roi, roi_locked, settings):
     shift = round(float(np.hypot(dx, dy)), 3)
     base = images.base[area].astype(np.int16)
     candidate_diff = np.abs(images.candidate[area].astype(np.int16) - base)
-    locked = roi_locked[area]
+    locked = _roi_locked_box(norm_rois, x, y, w, h)
     expected_locked = bool(np.any(locked))
     master_diff = None
     if images.master is not None:
@@ -679,6 +862,21 @@ def _overall_verdict(blocks, roi_reports, mismatches, has_master, settings):
     return "PASS"
 
 
+def _validate_drift_inputs(base, candidate, master, protected):
+    base_rgb = _rgb(base, "base")
+    cand_rgb = _rgb(candidate, "candidate")
+    if base_rgb.shape != cand_rgb.shape:
+        raise ValueError(
+            "base and candidate must have identical dimensions; equal dimensions never excuse internal drift"
+        )
+    shape = base_rgb.shape[:2]
+    master_rgb = _rgb(master, "master") if master is not None else None
+    if master_rgb is not None and master_rgb.shape != base_rgb.shape:
+        raise ValueError("master must have identical dimensions to base")
+    prot_mask = _validate_optional_mask(protected, shape, "protected")
+    return _DriftImages(base_rgb, cand_rgb, master_rgb, prot_mask), shape
+
+
 def screen_internal_drift(
     base: np.ndarray,
     candidate: np.ndarray,
@@ -692,34 +890,20 @@ def screen_internal_drift(
     shift_fail_px: float = 2.5,
     min_edge_coherence: float = 0.80,
     include_drift_guard_mask: bool = True,
+    lock_from_rois: bool = False,
 ) -> dict[str, Any]:
     """Screen aligned candidate/master passes for internal spatial drift and exact-lock violations."""
     settings = _DriftSettings(block_size, search_radius, shift_warn_px, shift_fail_px, min_edge_coherence)
-    base_rgb = _rgb(base, "base")
-    cand_rgb = _rgb(candidate, "candidate")
-    if base_rgb.shape != cand_rgb.shape:
-        raise ValueError(
-            "base and candidate must have identical dimensions; equal dimensions never excuse internal drift"
-        )
-    height, width = base_rgb.shape[:2]
-    shape = (height, width)
-    master_rgb = _rgb(master, "master") if master is not None else None
-    if master_rgb is not None and master_rgb.shape != base_rgb.shape:
-        raise ValueError("master must have identical dimensions to base")
-
-    prot_mask = _mask(protected, shape, "protected") if protected is not None else None
+    images, shape = _validate_drift_inputs(base, candidate, master, protected)
+    height, width = shape
     norm_rois = validate_rois(rois, shape)
-    images = _DriftImages(base_rgb, cand_rgb, master_rgb, prot_mask)
-    locked, texture_allowed = _drift_roi_maps(norm_rois, shape)
     blocks = _screen_blocks(
-        images,
-        texture_allowed,
-        settings,
-        include_drift_guard_mask=include_drift_guard_mask,
+        images, norm_rois, settings,
+        include_drift_guard_mask=include_drift_guard_mask, lock_from_rois=lock_from_rois,
     )
-    mismatches = _locked_mismatches(images)
-    roi_reports = [_screen_roi(images, roi, locked, settings) for roi in norm_rois]
-    verdict = _overall_verdict(blocks, roi_reports, mismatches, master_rgb is not None, settings)
+    mismatches = _locked_mismatches(images, norm_rois, lock_from_rois=lock_from_rois)
+    roi_reports = [_screen_roi(images, roi, norm_rois, settings) for roi in norm_rois]
+    verdict = _overall_verdict(blocks, roi_reports, mismatches, images.master is not None, settings)
     blocks["max_block_shift_px"] = round(blocks["max_block_shift_px"], 3)
     return {
         "schema_version": 1,

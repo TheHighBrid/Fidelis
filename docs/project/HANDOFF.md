@@ -1,8 +1,23 @@
 # Fresh-context handoff
 
-## Macro `RealeSR-general-v3` (`blend0.35`) batch1 checkpoint & CLI gate hardening · 2026-12-01
+## Strip-streaming `RestorationRunner`, `compose_regions` & plateau-safe ROI protection · 2026-12-01
 
-On `work/f13-macros-batch1-20261201` (rebased onto `origin/main` `fc0009e` after PR #163 merged),
+On `work/f13-bounded-runner-roi-20261201` (PR `#164`, rebased onto `origin/main` `b84bbed` / PR `#165`),
+[checkpoint](checkpoints/2026-12-01-strip-streaming-runner-roi.md) records 256-row `compose_regions_streaming` / `strip_masks_fn`
+(`fidelis/postprocess/regions.py`), strip-based `build_roi_guard_receipt` + plateau-safe `_bounded_sobel_percentile_95`
+(fixing Codex P2 under `_MAX_PERCENTILE_SAMPLES = 1_000_000`) + absent-optional-mask `_validate_optional_mask` preservation
+(fixing Codex P2 on zero-plane allocations) + `lock_from_rois` strip drift screening
+(`fidelis/postprocess/roi_protection.py`), and on-demand strip texture-guard composition in `fidelis/engine/restoration_runner.py`
+(`705/705` unittest, `149/149` pytest, all 7 shell suites, Node/diff checks; `23.04 MP` `RestorationRunner.run()` peak memory
+footprint reduced from `1027.1 MiB` on `fc0009e` to `501.9 MiB` (`-51.1%`), and single-case `run_model_vs_bicubic_audition`
+reduced from `1.08 GiB` to `776.4 MiB` (`-29.9%`)). `MEL-66` (`F13`) stays `In Progress`; remaining external `E2..E4` gates stay
+unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker &
+commercial license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind
+ballots, `F16` dual-owner release signoff).
+
+## Macro `RealeSR-general-v3` (`blend0.35`) batch1 checkpoint & CLI gate hardening · 2026-12-01 (merged PR `#165` `b84bbed`)
+
+On `work/f13-macros-batch1-20261201` (merged PR `#165` at `b84bbed`, based on `origin/main` `fc0009e`),
 [checkpoint](checkpoints/2026-12-01-macros-blend035-batch1.md) records the completed `$0`-cost
 `RealeSR-general-v3` (`detail_blend_weight: 0.35`) macro calibration diagnostic on
 `mac_woven_neck_label` (`103.5 MP`) and `mac_twin_needle_topstitch` (`116.2 MP`): both
@@ -16,7 +31,7 @@ Remaining external `E2..E4` gates stay unchanged (`#134` split/slot reconciliati
 license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch
 QA, `F13` 30-case blind ballots, `F16` dual-owner release signoff).
 
-## Bounded `RestorationRunner`, ROI protection & audition memory · 2026-12-01
+## Bounded `RestorationRunner`, ROI protection & audition memory · 2026-12-01 (merged PR `#163` `fc0009e`)
 
 On `work/f13-bounded-runner-roi-memory` (merged PR `#163` at `fc0009e`, based on `origin/main` post-PR `#162`),
 [checkpoint](checkpoints/2026-12-01-bounded-runner-roi-memory.md) records `return_alpha=False` in
