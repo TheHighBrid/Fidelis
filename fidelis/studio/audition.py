@@ -19,6 +19,8 @@ from fidelis.engine.checkpoint_replay import CheckpointRestorationBackend
 from fidelis.engine.checkpoints import (
     CheckpointExpectations,
     make_raw_checkpoint_callback,
+)
+from fidelis.engine.checkpoints import (
     sha256_file as _checkpoint_sha256_file,
 )
 from fidelis.engine.restoration_runner import (
@@ -228,6 +230,58 @@ def _format_crop_href(path: Path, report_dir: Path) -> str:
     return resolved_path.as_uri()
 
 
+_AUDITION_HTML_STYLE = """
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #121417; color: #e6edf3; margin: 0; padding: 24px; }
+  .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #30363d; padding-bottom: 16px; margin-bottom: 24px; }
+  .badge { color: #fff; padding: 4px 12px; border-radius: 12px; font-size: 13px; font-weight: 600; }
+  .muted { color: #8b949e; font-size: 13px; }
+  .case-section { background: #1c2026; border: 1px solid #30363d; border-radius: 8px; padding: 18px; margin-bottom: 24px; }
+  .case-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .metrics-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .metric-box { background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 10px 12px; }
+  .m-lbl { color: #8b949e; font-size: 11px; text-transform: uppercase; }
+  .m-val { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 15px; margin-top: 4px; }
+  .crops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  .crop-card { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; overflow: hidden; }
+  .crop-hdr { padding: 8px 12px; border-bottom: 1px solid #30363d; display: flex; justify-content: space-between; font-size: 12px; }
+  .crop-pair { display: flex; gap: 8px; align-items: flex-start; }
+  .crop-img-wrap { flex: 1; min-width: 0; overflow: auto; padding: 8px; text-align: center; }
+  .crop-img-wrap img { max-width: 100%; height: auto; image-rendering: pixelated; }
+  .crop-omitted { display: flex; flex-direction: column; gap: 6px; padding: 16px 8px; }
+  .crop-omitted a { color: #58a6ff; word-break: break-all; font-size: 12px; }
+"""
+
+
+def _render_crop_pair_card(
+    region: str,
+    kind: str,
+    zoom_label: str,
+    dims: str,
+    left_html: str,
+    right_html: str,
+) -> str:
+    return f"""
+                <div class="crop-card">
+                  <div class="crop-hdr">
+                    <strong>{region}</strong>
+                    <span>{kind} &bull; {zoom_label} ({dims})</span>
+                  </div>
+                  <div class="crop-pair">
+                    {left_html}
+                    {right_html}
+                  </div>
+                </div>"""
+
+
+def _render_omitted_panel(label: str, path: Path, size_bytes: int, report_dir: Path) -> str:
+    href = html.escape(_format_crop_href(path, report_dir), quote=True)
+    return f"""<div class="crop-img-wrap crop-omitted">
+                      <strong>{label}</strong>
+                      <div class="muted">Inline base64 preview omitted ({size_bytes:,} B exceeds inline budget)</div>
+                      <a href="{href}">{html.escape(path.name)}</a>
+                    </div>"""
+
+
 def _render_crop_card(
     crop: Mapping[str, Any],
     *,
@@ -256,85 +310,46 @@ def _render_crop_card(
         candidate_b64 = _encode_png_b64(cand_path, max_bytes=max_inline_bytes)
         bicubic_b64 = _encode_png_b64(bic_path, max_bytes=max_inline_bytes)
         if candidate_b64 and bicubic_b64:
-            card = f"""
-                <div class="crop-card">
-                  <div class="crop-hdr">
-                    <strong>{region}</strong>
-                    <span>{kind} &bull; {zoom_label} ({dims})</span>
-                  </div>
-                  <div class="crop-pair">
-                    <div class="crop-img-wrap"><strong>Fidelis candidate</strong><img src="{candidate_b64}" alt="{region} {zoom_label} candidate"></div>
-                    <div class="crop-img-wrap"><strong>4x bicubic reference</strong><img src="{bicubic_b64}" alt="{region} {zoom_label} bicubic"></div>
-                  </div>
-                </div>"""
-            return card, pair_size
+            left = f'<div class="crop-img-wrap"><strong>Fidelis candidate</strong><img src="{candidate_b64}" alt="{region} {zoom_label} candidate"></div>'
+            right = f'<div class="crop-img-wrap"><strong>4x bicubic reference</strong><img src="{bicubic_b64}" alt="{region} {zoom_label} bicubic"></div>'
+            return _render_crop_pair_card(region, kind, zoom_label, dims, left, right), pair_size
 
-    cand_href = html.escape(_format_crop_href(cand_path, report_dir), quote=True)
-    bic_href = html.escape(_format_crop_href(bic_path, report_dir), quote=True)
-    card = f"""
-                <div class="crop-card">
-                  <div class="crop-hdr">
-                    <strong>{region}</strong>
-                    <span>{kind} &bull; {zoom_label} ({dims})</span>
-                  </div>
-                  <div class="crop-pair">
-                    <div class="crop-img-wrap crop-omitted">
-                      <strong>Fidelis candidate</strong>
-                      <div class="muted">Inline base64 preview omitted ({cand_size:,} B exceeds inline budget)</div>
-                      <a href="{cand_href}">{html.escape(cand_path.name)}</a>
-                    </div>
-                    <div class="crop-img-wrap crop-omitted">
-                      <strong>4x bicubic reference</strong>
-                      <div class="muted">Inline base64 preview omitted ({bic_size:,} B exceeds inline budget)</div>
-                      <a href="{bic_href}">{html.escape(bic_path.name)}</a>
-                    </div>
-                  </div>
-                </div>"""
-    return card, 0
+    left = _render_omitted_panel("Fidelis candidate", cand_path, cand_size, report_dir)
+    right = _render_omitted_panel("4x bicubic reference", bic_path, bic_size, report_dir)
+    return _render_crop_pair_card(region, kind, zoom_label, dims, left, right), 0
 
 
-def render_audition_html(
-    report: Mapping[str, Any],
-    output_html: str | Path,
+def _render_case_section(
+    case: Mapping[str, Any],
     *,
-    max_inline_bytes: int | None = _MAX_INLINE_HTML_PNG_BYTES,
-    max_total_inline_bytes: int | None = _MAX_TOTAL_INLINE_HTML_BYTES,
-) -> Path:
-    """Render an audition_report.json payload into a bounded HTML inspection report."""
-    out_path = Path(output_html)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    summary = report.get("summary", {})
-    cases = report.get("cases", [])
-    remaining_inline = max_total_inline_bytes
+    report_dir: Path,
+    max_inline_bytes: int | None,
+    remaining_inline: int | None,
+) -> tuple[str, int | None]:
+    outcome = case.get("outcome", {})
+    verdict = str(outcome.get("outcome", "UNKNOWN"))
+    badge_bg = "#238636" if bool(outcome.get("passed", False)) else "#da3633"
+    prov = case.get("provenance", {})
+    dm = case.get("detail_metrics", {})
+    it = dm.get("interior_texture", {})
+    os_r = dm.get("oversharpening_restraint", {})
+    gates = outcome.get("gate_summary", {})
 
-    case_cards = []
-    for case in cases:
-        outcome = case.get("outcome", {})
-        verdict = str(outcome.get("outcome", "UNKNOWN"))
-        passed = bool(outcome.get("passed", False))
-        badge_bg = "#238636" if passed else "#da3633"
-        prov = case.get("provenance", {})
-        dm = case.get("detail_metrics", {})
-        it = dm.get("interior_texture", {})
-        os_r = dm.get("oversharpening_restraint", {})
-        gates = outcome.get("gate_summary", {})
+    crop_html = []
+    for crop in case.get("crops", []):
+        card_html, used_bytes = _render_crop_card(
+            crop,
+            report_dir=report_dir,
+            max_inline_bytes=max_inline_bytes,
+            remaining_inline_bytes=remaining_inline,
+        )
+        if not card_html:
+            continue
+        if remaining_inline is not None:
+            remaining_inline = max(0, remaining_inline - used_bytes)
+        crop_html.append(card_html)
 
-        crop_html = []
-        for crop in case.get("crops", []):
-            card_html, used_bytes = _render_crop_card(
-                crop,
-                report_dir=out_path.parent,
-                max_inline_bytes=max_inline_bytes,
-                remaining_inline_bytes=remaining_inline,
-            )
-            if not card_html:
-                continue
-            if remaining_inline is not None:
-                remaining_inline = max(0, remaining_inline - used_bytes)
-            crop_html.append(card_html)
-
-        case_cards.append(
-            f"""
+    section = f"""
             <section class="case-section">
               <div class="case-header">
                 <div>
@@ -357,33 +372,38 @@ def render_audition_html(
                 {''.join(crop_html)}
               </div>
             </section>"""
-        )
+    return section, remaining_inline
 
+
+def render_audition_html(
+    report: Mapping[str, Any],
+    output_html: str | Path,
+    *,
+    max_inline_bytes: int | None = _MAX_INLINE_HTML_PNG_BYTES,
+    max_total_inline_bytes: int | None = _MAX_TOTAL_INLINE_HTML_BYTES,
+) -> Path:
+    """Render an audition_report.json payload into a bounded HTML inspection report."""
+    out_path = Path(output_html)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    summary = report.get("summary", {})
+    remaining_inline = max_total_inline_bytes
+    case_cards = []
+    for case in report.get("cases", []):
+        section, remaining_inline = _render_case_section(
+            case,
+            report_dir=out_path.parent,
+            max_inline_bytes=max_inline_bytes,
+            remaining_inline=remaining_inline,
+        )
+        case_cards.append(section)
+
+    summary_bg = "#238636" if summary.get("all_passed") else "#da3633"
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <title>Fidelis Visual Audition &amp; Benchmark Report</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #121417; color: #e6edf3; margin: 0; padding: 24px; }}
-  .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #30363d; padding-bottom: 16px; margin-bottom: 24px; }}
-  .badge {{ color: #fff; padding: 4px 12px; border-radius: 12px; font-size: 13px; font-weight: 600; }}
-  .muted {{ color: #8b949e; font-size: 13px; }}
-  .case-section {{ background: #1c2026; border: 1px solid #30363d; border-radius: 8px; padding: 18px; margin-bottom: 24px; }}
-  .case-header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }}
-  .metrics-row {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }}
-  .metric-box {{ background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 10px 12px; }}
-  .m-lbl {{ color: #8b949e; font-size: 11px; text-transform: uppercase; }}
-  .m-val {{ font-family: ui-monospace, SFMono-Regular, monospace; font-size: 15px; margin-top: 4px; }}
-  .crops-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }}
-  .crop-card {{ background: #0d1117; border: 1px solid #30363d; border-radius: 6px; overflow: hidden; }}
-  .crop-hdr {{ padding: 8px 12px; border-bottom: 1px solid #30363d; display: flex; justify-content: space-between; font-size: 12px; }}
-  .crop-pair {{ display: flex; gap: 8px; align-items: flex-start; }}
-  .crop-img-wrap {{ flex: 1; min-width: 0; overflow: auto; padding: 8px; text-align: center; }}
-  .crop-img-wrap img {{ max-width: 100%; height: auto; image-rendering: pixelated; }}
-  .crop-omitted {{ display: flex; flex-direction: column; gap: 6px; padding: 16px 8px; }}
-  .crop-omitted a {{ color: #58a6ff; word-break: break-all; font-size: 12px; }}
-</style>
+<style>{_AUDITION_HTML_STYLE}</style>
 </head>
 <body>
   <div class="header">
@@ -391,7 +411,7 @@ def render_audition_html(
       <h1>Fidelis Visual Audition &amp; Benchmark Report</h1>
       <div class="muted">Report Type: <strong>MODEL_VS_BICUBIC_AUDITION</strong> &bull; Independent images: candidate and 4x bicubic</div>
     </div>
-    <span class="badge" style="background:{'#238636' if summary.get('all_passed') else '#da3633'}">
+    <span class="badge" style="background:{summary_bg}">
       {summary.get('passed_cases', 0)}/{summary.get('total_cases', 0)} PASSED
     </span>
   </div>
