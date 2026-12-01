@@ -1,5 +1,9 @@
 # Current progress and evidence checkpoint
 
+> **`163.8 MP` `mac_debossed_leather_stamp` `RealeSR-general-v3` (`blend0.35`) diagnostic & `backlog.json` reconciliation (2026-12-01, on `main` `47c81fb`):**
+> Executed the `$0`-cost `RealeSR-general-v3` (`detail_blend_weight: 0.35`) calibration diagnostic on non-conflicted Public-Domain macro case `mac_debossed_leather_stamp` (`3917×2614 → 15668×10456`, `163.8 MP`) on clean `origin/main` (`47c81fb`, `working_tree_dirty: false`) on Apple M1 (`8 GB` RAM): `474.60 s` real, `2,454,831,104` B (`2.29 GiB`) max RSS, `4,346,811,240` B (`4.05 GiB`) peak memory footprint, **`0` swaps**. Outcome: `PASS_MATERIAL_DETAIL` (`drift: PASS`, `160,230` blocks, `0` flagged, `0.0 px` max shift, `0` locked mismatches; guarded `candidate_4x.png` bitwise equal to `bicubic_4x.png` while raw `.npy` checkpoints remain preserved separately; CRC-verified full-frame and 8 `100%`/`200%` crop PNGs; `acceptance_summary.json` stays `overall_status: "failed"`). Reconciled `docs/project/backlog.json` to `origin/main` (`47c81fb`, PR `#164`/`#165`). Remaining on-disk calibration sources (`mac_keyhole_buttonhole` `195.1 MP`, `tex_charmeuse_satin` `646.5 MP`) require freeing disk headroom (`1.6 GiB` free on `/` after this run), and external `E2..E4` gates remain open.
+> [Checkpoint](checkpoints/2026-12-01-macro-debossed-blend035.md).
+
 > **Strip-streaming `RestorationRunner`, `compose_regions` & plateau-safe ROI protection (2026-12-01, PR `#164` on `b84bbed`):**
 > On `work/f13-bounded-runner-roi-20261201` (rebased onto `origin/main` `b84bbed` / PR `#165`),
 > added 256-row `compose_regions_streaming` / `strip_masks_fn` (`fidelis/postprocess/regions.py`),
