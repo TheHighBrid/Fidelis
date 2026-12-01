@@ -817,9 +817,7 @@ def _apply_texture_guard_pass(
         base_4x,
         target_rois,
         use_sobel_heuristic=use_sobel_heuristic,
-        include_hard_contour=False,
-        include_edge_guard=has_texture_rois,
-        include_interior_texture=has_texture_rois,
+        include_masks=("protected", "edge_guard", "interior_texture") if has_texture_rois else ("protected",),
     )
     if not has_texture_rois:
         # Absent texture ROIs leave every pixel on the precision base.

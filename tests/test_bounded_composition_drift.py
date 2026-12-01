@@ -282,7 +282,7 @@ class BoundedCompositionDriftTests(unittest.TestCase):
             )
             lean_masks, lean_receipt = roi_protection.build_roi_protection_masks(
                 base, rois, existing_protected=prot, existing_edge_guard=edge, use_sobel_heuristic=True,
-                include_hard_contour=False, include_edge_guard=False, include_interior_texture=False,
+                include_masks=("protected",),
             )
             np.testing.assert_array_equal(lean_masks["protected"], full_masks["protected"])
             self.assertEqual(set(lean_masks.keys()), {"protected"})

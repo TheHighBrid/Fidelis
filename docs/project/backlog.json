@@ -693,10 +693,6 @@
       "linear_id": "fb26feb5-8122-40cb-a6e1-01a83b4f542c"
     }
   ],
-<<<<<<< HEAD
-  "latest_checkpoint": "docs/project/checkpoints/2026-12-01-audition-streaming-png-and-pr159-160.md",
-=======
   "latest_checkpoint": "docs/project/checkpoints/2026-12-01-bounded-runner-roi-memory.md",
->>>>>>> f68af44 (F13: bound RestorationRunner, ROI protection, compose_regions, and audition memory)
   "checkpoint_base_commit": "4aa8881"
 }

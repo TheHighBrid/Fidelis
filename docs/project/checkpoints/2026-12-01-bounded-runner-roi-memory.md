@@ -10,11 +10,11 @@ Branch: `work/f13-bounded-runner-roi-memory`.
   - Added optional keyword-only `return_alpha: bool = True` to `compose_regions(...)` so callers that discard `alpha` avoid allocating a full-frame `float32` `alpha_out` plane.
 - **`fidelis/postprocess/roi_protection.py`**:
   - Eliminated redundant full-frame `float32`/`bool` allocations in `build_roi_protection_masks`: optional `existing_protected` / `existing_edge_guard` are validated via `_validate_optional_mask` without allocating unused zero planes when `None`; `_roi_edge_guard` computes Sobel magnitudes directly into `edge_guard` and normalizes/suppresses strip-by-strip in-place when `existing_edge_guard is None`; `_mask_fraction_ones` counts exact-lock fractions strip-by-strip without full-frame temporary boolean arrays.
-  - Added optional `include_hard_contour: bool = True`, `include_edge_guard: bool = True`, and `include_interior_texture: bool = True` flags to `build_roi_protection_masks(...)` (defaulting to `True` for existing callers), and extracted `_build_protection_receipt` and `_merge_protected_strip`.
+  - Added optional `include_masks: Sequence[str] | None = None` to `build_roi_protection_masks(...)` (defaulting to all 4 masks for existing callers), and extracted `_build_protection_receipt` and `_merge_protected_strip`.
   - Added optional `include_drift_guard_mask: bool = True` to `screen_internal_drift(...)` and `_screen_blocks(...)` so callers that discard `drift_guard_mask` skip allocating the full-frame `float32` guard plane.
 - **`fidelis/engine/restoration_runner.py`**:
   - Extracted `_build_permitted_and_semantic_masks` and `_apply_texture_guard_pass`, and added `include_drift_guard_mask: bool = True` to `RestorationRunner.run(...)`.
-  - Requests `include_hard_contour=False` and `include_edge_guard=has_texture_rois` / `include_interior_texture=has_texture_rois` from `build_roi_protection_masks(...)`.
+  - Requests `include_masks=("protected", "edge_guard", "interior_texture")` when texture ROIs exist and `("protected",)` on preserve-only/empty ROIs from `build_roi_protection_masks(...)`.
   - For preserve-only / empty ROIs (`not has_texture_rois`), leaves `guarded = base_4x` without allocating `edge_guard`, `interior_texture`, `semantic_masks`, `permitted`, or duplicate output arrays.
   - When `has_texture_rois` is `True`, reuses `masks.pop("interior_texture")` as `permitted`, avoids `active_sum` duplication when a single semantic channel is active, attenuates `permitted` and active semantic masks strip-by-strip (`256` rows), passes `return_alpha=False` to `compose_regions(...)`, and deletes `semantic_masks`, `permitted`, and `edge_guard` before calling `screen_internal_drift(...)`.
 - **`fidelis/studio/audition.py`**:

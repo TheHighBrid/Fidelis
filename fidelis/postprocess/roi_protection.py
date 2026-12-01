@@ -291,27 +291,20 @@ def _roi_metadata(norm_rois, roi_locked):
 
 
 def _build_protection_receipt(
-    *,
-    width: int,
-    height: int,
-    norm_rois: list[dict[str, Any]],
-    locked_ids: list[str],
-    forced_lock_ids: list[str],
-    unlocked_override_ids: list[str],
+    dimensions: list[int],
+    roi_count: int,
     protected: np.ndarray,
-    use_sobel_heuristic: bool,
-    hard_contour_roi_ids: list[str],
-    interior_texture_roi_ids: list[str],
-    texture_allowed_roi_ids: list[str],
-    hard_contour_fraction: float,
-    interior_texture_fraction: float,
-    sobel_suppressed: bool,
-    roi_summary: list[dict[str, Any]],
+    lock_info: tuple[list[str], list[str], list[str]],
+    semantic_info: tuple[list[str], list[str], list[str], float, float, list[dict[str, Any]]],
+    sobel_info: tuple[bool, bool],
 ) -> dict[str, Any]:
+    locked_ids, forced_lock_ids, unlocked_override_ids = lock_info
+    hard_ids, interior_ids, allowed_ids, hard_frac, interior_frac, roi_summary = semantic_info
+    use_sobel_heuristic, sobel_suppressed = sobel_info
     return {
         "schema_version": 1,
-        "dimensions": [width, height],
-        "roi_count": len(norm_rois),
+        "dimensions": dimensions,
+        "roi_count": roi_count,
         "locked_roi_ids": locked_ids,
         "forced_lock_override_ids": forced_lock_ids,
         "unlocked_override_ids": unlocked_override_ids,
@@ -322,11 +315,11 @@ def _build_protection_receipt(
             "Sobel luminance gradient is a contrast heuristic only (it also fires on skin "
             "pores/fabric weave and misses low-contrast hardware); it is not semantic proof."
         ),
-        "hard_contour_roi_ids": hard_contour_roi_ids,
-        "interior_texture_roi_ids": interior_texture_roi_ids,
-        "texture_allowed_roi_ids": texture_allowed_roi_ids,
-        "hard_contour_fraction": hard_contour_fraction,
-        "interior_texture_fraction": interior_texture_fraction,
+        "hard_contour_roi_ids": hard_ids,
+        "interior_texture_roi_ids": interior_ids,
+        "texture_allowed_roi_ids": allowed_ids,
+        "hard_contour_fraction": hard_frac,
+        "interior_texture_fraction": interior_frac,
         "sobel_suppressed_in_interior_texture": sobel_suppressed,
         "roi_summary": roi_summary,
     }
@@ -354,9 +347,7 @@ def build_roi_protection_masks(
     use_sobel_heuristic: bool = False,
     sobel_strength: float = 0.35,
     max_sobel_guard: float = 0.65,
-    include_hard_contour: bool = True,
-    include_edge_guard: bool = True,
-    include_interior_texture: bool = True,
+    include_masks: Sequence[str] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Build explicit ROI protection masks while preserving override precedence."""
     base_rgb = _rgb(base, "base")
@@ -368,30 +359,35 @@ def build_roi_protection_masks(
     if not 0.0 <= float(sobel_strength) <= 1.0 or not 0.0 <= float(max_sobel_guard) < 1.0:
         raise ValueError("sobel_strength must be in [0, 1] and max_sobel_guard in [0, 1)")
 
+    wanted = (
+        {"protected", "edge_guard", "hard_contour", "interior_texture"}
+        if include_masks is None
+        else set(include_masks)
+    )
     roi_locked, explicit_unlock, locked_ids, unlocked_override_ids, forced_lock_ids = _roi_lock_masks(norm_rois, shape)
-    hard_contour, hard_contour_fraction, interior_texture, interior_texture_fraction, interior_texture_bool = _roi_semantic_masks(
+    hard_contour, hard_frac, interior_texture, interior_frac, interior_texture_bool = _roi_semantic_masks(
         norm_rois, roi_locked, explicit_unlock,
-        include_hard_contour=include_hard_contour, include_interior_texture=include_interior_texture,
+        include_hard_contour="hard_contour" in wanted,
+        include_interior_texture="interior_texture" in wanted,
     )
     edge_guard = (
         _roi_edge_guard(
             base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard,
             explicit_unlock, interior_texture_bool,
-        ) if include_edge_guard else None
+        ) if "edge_guard" in wanted else None
     )
     sobel_suppressed = bool(use_sobel_heuristic and np.any(interior_texture_bool))
     del explicit_unlock, interior_texture_bool
 
-    hard_contour_roi_ids, interior_texture_roi_ids, texture_allowed_roi_ids, roi_summary = _roi_metadata(norm_rois, roi_locked)
+    hard_ids, interior_ids, allowed_ids, roi_summary = _roi_metadata(norm_rois, roi_locked)
     protected = _merge_protected_strip(roi_locked, user_protected)
     receipt = _build_protection_receipt(
-        width=width, height=height, norm_rois=norm_rois, locked_ids=locked_ids,
-        forced_lock_ids=forced_lock_ids, unlocked_override_ids=unlocked_override_ids,
-        protected=protected, use_sobel_heuristic=use_sobel_heuristic,
-        hard_contour_roi_ids=hard_contour_roi_ids, interior_texture_roi_ids=interior_texture_roi_ids,
-        texture_allowed_roi_ids=texture_allowed_roi_ids, hard_contour_fraction=hard_contour_fraction,
-        interior_texture_fraction=interior_texture_fraction, sobel_suppressed=sobel_suppressed,
-        roi_summary=roi_summary,
+        [width, height],
+        len(norm_rois),
+        protected,
+        (locked_ids, forced_lock_ids, unlocked_override_ids),
+        (hard_ids, interior_ids, allowed_ids, hard_frac, interior_frac, roi_summary),
+        (use_sobel_heuristic, sobel_suppressed),
     )
     masks_out = {k: v for k, v in (
         ("protected", protected), ("edge_guard", edge_guard),
