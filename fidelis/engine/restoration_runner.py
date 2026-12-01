@@ -68,7 +68,7 @@ class RestorationResult:
     """Output bundle from RestorationRunner.run()."""
 
     image: np.ndarray
-    raw_candidate: np.ndarray
+    raw_candidate: np.ndarray | None
     provenance: RestorationProvenance
     guard_receipt: dict[str, Any] | None
     drift_report: dict[str, Any] | None
@@ -749,6 +749,100 @@ def _backend_runtime_and_options(
     return runtime, options
 
 
+_GUARD_STRIP_ROWS = 256
+
+
+def _build_permitted_and_semantic_masks(
+    target_rois: Sequence[Mapping[str, Any]],
+    shape: tuple[int, int],
+    permitted: np.ndarray,
+    protected: np.ndarray,
+) -> dict[str, np.ndarray | None]:
+    th, tw = shape
+    semantic_masks: dict[str, np.ndarray | None] = {"skin": None, "hair": None, "fabric": None}
+    unlocked_mask: np.ndarray | None = None
+    for r in target_rois:
+        if r.get("policy") != "texture_allowed" and r.get("override") != "unlock":
+            continue
+        # Preserve semantic ROI channels so a caller's RegionBlend controls skin,
+        # hair and fabric independently. Deliberate unlocks use fabric if non-semantic.
+        channel = r["kind"] if r["kind"] in semantic_masks else "fabric"
+        if semantic_masks[channel] is None:
+            semantic_masks[channel] = np.zeros((th, tw), dtype=np.float32)
+        rx, ry, rw, rh = r["rect"]
+        semantic_masks[channel][ry : ry + rh, rx : rx + rw] = 1.0
+        if r.get("override") == "unlock":
+            if unlocked_mask is None:
+                unlocked_mask = np.zeros((th, tw), dtype=np.float32)
+            unlocked_mask[ry : ry + rh, rx : rx + rw] = 1.0
+
+    active = [m for m in semantic_masks.values() if m is not None]
+    if len(active) == 1:
+        np.maximum(permitted, active[0], out=permitted)
+    elif len(active) > 1:
+        active_sum = active[0].copy()
+        for mask in active[1:]:
+            active_sum += mask
+        np.clip(active_sum, 0.0, 1.0, out=active_sum)
+        np.maximum(permitted, active_sum, out=permitted)
+        del active_sum
+    if unlocked_mask is not None:
+        np.maximum(permitted, unlocked_mask, out=permitted)
+        del unlocked_mask
+
+    for y0 in range(0, th, _GUARD_STRIP_ROWS):
+        y1 = min(th, y0 + _GUARD_STRIP_ROWS)
+        inv_prot = 1.0 - protected[y0:y1]
+        permitted[y0:y1] *= inv_prot
+        for mask in active:
+            mask[y0:y1] *= permitted[y0:y1]
+    return semantic_masks
+
+
+def _apply_texture_guard_pass(
+    base_4x: np.ndarray,
+    raw_candidate: np.ndarray,
+    target_rois: Sequence[Mapping[str, Any]],
+    target_shape: tuple[int, int, int],
+    *,
+    blend: RegionBlend | None,
+    use_sobel_heuristic: bool,
+    include_drift_guard_mask: bool,
+) -> tuple[np.ndarray, dict[str, Any], dict[str, Any]]:
+    has_texture_rois = any(
+        r.get("policy") == "texture_allowed" or r.get("override") == "unlock"
+        for r in target_rois
+    )
+    masks, guard_receipt = build_roi_protection_masks(
+        base_4x,
+        target_rois,
+        use_sobel_heuristic=use_sobel_heuristic,
+        include_masks=("protected", "edge_guard", "interior_texture") if has_texture_rois else ("protected",),
+    )
+    if not has_texture_rois:
+        # Absent texture ROIs leave every pixel on the precision base.
+        guarded = base_4x
+    else:
+        permitted = masks.pop("interior_texture")
+        semantic_masks = _build_permitted_and_semantic_masks(
+            target_rois, target_shape[:2], permitted, masks["protected"]
+        )
+        active_blend = blend if blend is not None else RegionBlend(fabric=1.0, edge_protection=0.5)
+        guarded, _alpha = compose_regions(
+            base_4x, raw_candidate, skin=semantic_masks["skin"], hair=semantic_masks["hair"],
+            fabric=semantic_masks["fabric"], protected=masks["protected"], confidence=permitted,
+            edge_guard=masks.pop("edge_guard"), interior_texture=permitted,
+            blend=active_blend, return_alpha=False,
+        )
+        del semantic_masks, permitted
+
+    drift_report = screen_internal_drift(
+        base_4x, guarded, rois=target_rois, protected=masks["protected"],
+        include_drift_guard_mask=include_drift_guard_mask,
+    )
+    return _enforce_exact_shape(guarded, target_shape, "guarded_output"), guard_receipt, drift_report
+
+
 class RestorationRunner:
     """Unified restoration runner with exact-grid enforcement and M2 texture guard."""
 
@@ -768,6 +862,7 @@ class RestorationRunner:
         use_sobel_heuristic: bool = True,
         case_id: str | None = None,
         raw_checkpoint_callback: Callable[[Mapping[str, Any]], None] | None = None,
+        include_drift_guard_mask: bool = True,
     ) -> RestorationResult:
         src = _validate_rgb_uint8(source_rgb, "source_rgb")
         if scale < 1:
@@ -823,79 +918,15 @@ class RestorationRunner:
         drift_report: dict[str, Any] | None = None
 
         if apply_texture_guard:
-            masks, guard_receipt = build_roi_protection_masks(
-                base_4x,
-                target_rois,
-                use_sobel_heuristic=use_sobel_heuristic,
-            )
-            # An absent texture ROI is not permission to replace the image.
-            # Only explicitly texture-allowed or unlocked regions can receive
-            # synthetic detail. The remainder stays on the precision base.
-            semantic_masks: dict[str, np.ndarray | None] = {
-                "skin": None,
-                "hair": None,
-                "fabric": None,
-            }
-            unlocked_mask: np.ndarray | None = None
-            for r in target_rois:
-                if r.get("policy") != "texture_allowed" and r.get("override") != "unlock":
-                    continue
-                # Preserve semantic ROI channels so a caller's RegionBlend
-                # controls skin, hair and fabric independently.  A deliberate
-                # unlock for a structural ROI remains explicit permission, but
-                # has no semantic texture class and therefore uses fabric.
-                channel = r["kind"] if r["kind"] in semantic_masks else "fabric"
-                if semantic_masks[channel] is None:
-                    semantic_masks[channel] = np.zeros((th, tw), dtype=np.float32)
-                rx, ry, rw, rh = r["rect"]
-                semantic_masks[channel][ry : ry + rh, rx : rx + rw] = 1.0
-                if r.get("override") == "unlock":
-                    if unlocked_mask is None:
-                        unlocked_mask = np.zeros((th, tw), dtype=np.float32)
-                    unlocked_mask[ry : ry + rh, rx : rx + rw] = 1.0
-            permitted = np.array(masks["interior_texture"], dtype=np.float32, copy=True)
-            active_sum: np.ndarray | None = None
-            for channel_mask in semantic_masks.values():
-                if channel_mask is not None:
-                    active_sum = channel_mask.copy() if active_sum is None else active_sum + channel_mask
-            if active_sum is not None:
-                np.clip(active_sum, 0.0, 1.0, out=active_sum)
-                np.maximum(permitted, active_sum, out=permitted)
-            # An explicit unlock is a deliberate texture authorization even
-            # when its original policy was preserve, so it cannot depend on
-            # the texture-allowed interior mask. Explicit locks still win at
-            # the final protection boundary below.
-            if unlocked_mask is not None:
-                np.maximum(permitted, unlocked_mask, out=permitted)
-            permitted *= 1.0 - masks["protected"]
-            for channel, channel_mask in semantic_masks.items():
-                if channel_mask is not None:
-                    channel_mask *= permitted
-            confidence_mask = permitted
-            active_blend = (
-                blend
-                if blend is not None
-                else RegionBlend(fabric=1.0, edge_protection=0.5)
-            )
-            guarded, _alpha = compose_regions(
+            final_image, guard_receipt, drift_report = _apply_texture_guard_pass(
                 base_4x,
                 raw_candidate,
-                skin=semantic_masks["skin"],
-                hair=semantic_masks["hair"],
-                fabric=semantic_masks["fabric"],
-                protected=masks["protected"],
-                confidence=confidence_mask,
-                edge_guard=masks["edge_guard"],
-                interior_texture=permitted,
-                blend=active_blend,
+                target_rois,
+                target_shape,
+                blend=blend,
+                use_sobel_heuristic=use_sobel_heuristic,
+                include_drift_guard_mask=include_drift_guard_mask,
             )
-            drift_report = screen_internal_drift(
-                base_4x,
-                guarded,
-                rois=target_rois,
-                protected=masks["protected"],
-            )
-            final_image = _enforce_exact_shape(guarded, target_shape, "guarded_output")
         else:
             final_image = raw_candidate.copy()
 

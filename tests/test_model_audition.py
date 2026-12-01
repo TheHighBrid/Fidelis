@@ -767,6 +767,57 @@ class ModelAuditionTests(unittest.TestCase):
             self.assertIn(f'href="{ext_cand.resolve().as_uri()}"', html_text)
             self.assertIn(f'href="{ext_bic.resolve().as_uri()}"', html_text)
 
+    def test_audition_releases_raw_candidate_after_raw_oversharpen_screen(self) -> None:
+        from fidelis.engine.restoration_runner import RestorationBackend, RestorationRunner
+
+        src = np.full((16, 16, 3), 128, dtype=np.uint8)
+        src[:, :8] = 40
+        src[:, 8:] = 220
+
+        class _OversharpenBackend(RestorationBackend):
+            model_id = "oversharp"
+            backend_name = "oversharp"
+            weights_sha256 = "0" * 64
+
+            def restore(self, source_rgb, *, base_4x, scale, target_shape, case_id=None):
+                out = base_4x.copy()
+                # Inject severe overshoot along the protected contour seam
+                out[:, 28:32] = 0
+                out[:, 32:36] = 255
+                return out, {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_path = root / "edge.png"
+            Image.fromarray(src).save(src_path)
+            runner = RestorationRunner(_OversharpenBackend())
+            seen_results = []
+            orig_run = runner.run
+
+            def _capture_run(*args, **kwargs):
+                res = orig_run(*args, **kwargs)
+                seen_results.append(res)
+                return res
+
+            with patch.object(runner, "run", side_effect=_capture_run):
+                report = run_model_vs_bicubic_audition(
+                    cases=[
+                        {
+                            "id": "oversharp_case",
+                            "source_path": str(src_path),
+                            "split": "calibration",
+                            "rois": [{"id": "seam", "kind": "seam", "policy": "preserve", "rect": [0, 0, 64, 64]}],
+                        }
+                    ],
+                    runner=runner,
+                    output_dir=root / "out",
+                    generate_html=False,
+                )
+            self.assertEqual(len(seen_results), 1)
+            self.assertIsNone(seen_results[0].raw_candidate)
+            self.assertFalse(report["cases"][0]["detail_metrics"]["oversharpen_restraint_passed"])
+            self.assertFalse(report["cases"][0]["outcome"]["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

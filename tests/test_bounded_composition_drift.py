@@ -248,6 +248,76 @@ class BoundedCompositionDriftTests(unittest.TestCase):
                     spectral_memory.spectral_weave_coherence(arr, arr, scratch_dir=directory, block_size=4)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_return_alpha_false_and_optional_guard_masks_preserve_exact_parity(self) -> None:
+        from PIL import Image
+        from fidelis.engine.restoration_runner import ImportedRestorationBackend, RestorationRunner
+
+        rng = np.random.default_rng(133)
+        h, w = 128, 128
+        base = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        tex = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        fabric = rng.uniform(0.0, 1.0, (h, w)).astype(np.float32)
+        prot = (rng.uniform(0.0, 1.0, (h, w)) > 0.8).astype(np.float32)
+        conf = rng.uniform(0.0, 1.0, (h, w)).astype(np.float32)
+        edge = rng.uniform(0.0, 0.5, (h, w)).astype(np.float32)
+
+        res_with_alpha, alpha = regions.compose_regions(
+            base, tex, fabric=fabric, protected=prot, confidence=conf, edge_guard=edge
+        )
+        res_no_alpha, no_alpha = regions.compose_regions(
+            base, tex, fabric=fabric, protected=prot, confidence=conf, edge_guard=edge, return_alpha=False
+        )
+        self.assertIsNotNone(alpha)
+        self.assertIsNone(no_alpha)
+        np.testing.assert_array_equal(res_no_alpha, res_with_alpha)
+
+        rois = [
+            {"id": "hw", "kind": "hardware", "policy": "preserve", "override": None, "rect": [0, 0, 32, 32]},
+            {"id": "fab", "kind": "fabric", "policy": "texture_allowed", "override": None, "rect": [40, 40, 64, 64]},
+            {"id": "skin", "kind": "skin", "policy": "preserve", "override": "unlock", "rect": [80, 16, 32, 32]},
+        ]
+        with patch.object(roi_protection, "_DRIFT_STRIP_ROWS", 32):
+            full_masks, full_receipt = roi_protection.build_roi_protection_masks(
+                base, rois, existing_protected=prot, existing_edge_guard=edge, use_sobel_heuristic=True
+            )
+            lean_masks, lean_receipt = roi_protection.build_roi_protection_masks(
+                base, rois, existing_protected=prot, existing_edge_guard=edge, use_sobel_heuristic=True,
+                include_masks=("protected",),
+            )
+            np.testing.assert_array_equal(lean_masks["protected"], full_masks["protected"])
+            self.assertEqual(set(lean_masks.keys()), {"protected"})
+            self.assertEqual(lean_receipt, full_receipt)
+
+            full_drift = roi_protection.screen_internal_drift(
+                base, tex, rois=rois, protected=full_masks["protected"]
+            )
+            lean_drift = roi_protection.screen_internal_drift(
+                base, tex, rois=rois, protected=full_masks["protected"], include_drift_guard_mask=False
+            )
+            full_drift.pop("drift_guard_mask")
+            self.assertNotIn("drift_guard_mask", lean_drift)
+            self.assertEqual(lean_drift, full_drift)
+
+        src = rng.integers(20, 235, (32, 32, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            cand_path = Path(tmp) / "case.png"
+            cand = rng.integers(0, 256, (128, 128, 3), dtype=np.uint8)
+            Image.fromarray(cand).save(cand_path)
+            runner = RestorationRunner(ImportedRestorationBackend(image_path=cand_path))
+            for case_rois in (rois, rois[:1], []):
+                with self.subTest(rois=case_rois):
+                    full_res = runner.run(src, scale=4, rois=case_rois, roi_space="target", case_id="case")
+                    lean_res = runner.run(
+                        src, scale=4, rois=case_rois, roi_space="target", case_id="case",
+                        include_drift_guard_mask=False,
+                    )
+                    np.testing.assert_array_equal(lean_res.image, full_res.image)
+                    self.assertEqual(lean_res.guard_receipt, full_res.guard_receipt)
+                    full_d = dict(full_res.drift_report or {})
+                    full_d.pop("drift_guard_mask", None)
+                    self.assertEqual(lean_res.drift_report, full_d)
+                    self.assertNotIn("drift_guard_mask", lean_res.drift_report or {})
+
 
 if __name__ == "__main__":
     unittest.main()

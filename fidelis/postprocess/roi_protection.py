@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from scipy import ndimage
 
-from fidelis.postprocess.regions import _mask, _rgb
+from fidelis.postprocess.regions import _mask, _rgb, _validate_optional_mask
 
 VALID_ROI_KINDS = (
     "skin",
@@ -162,7 +162,23 @@ def _roi_lock_masks(norm_rois, shape):
     return roi_locked, explicit_unlock, locked_ids, unlocked_override_ids, forced_lock_ids
 
 
-def _roi_semantic_masks(norm_rois, roi_locked, explicit_unlock):
+def _mask_fraction_ones(mask: np.ndarray) -> float:
+    height = mask.shape[0]
+    ones = 0
+    for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+        y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+        ones += int(np.count_nonzero(mask[y0:y1] == 1.0))
+    return float(ones) / float(mask.size)
+
+
+def _roi_semantic_masks(
+    norm_rois,
+    roi_locked,
+    explicit_unlock,
+    *,
+    include_hard_contour: bool = True,
+    include_interior_texture: bool = True,
+):
     shape = roi_locked.shape
     hard_contour_bool = roi_locked == 1.0
     for roi in norm_rois:
@@ -170,7 +186,8 @@ def _roi_semantic_masks(norm_rois, roi_locked, explicit_unlock):
             x, y, w, h = roi["rect"]
             hard_contour_bool[y:y + h, x:x + w] = True
     hard_contour_bool &= ~explicit_unlock
-    hard_contour = hard_contour_bool.astype(np.float32)
+    hard_contour_fraction = round(float(np.count_nonzero(hard_contour_bool)) / float(roi_locked.size), 6)
+    hard_contour = hard_contour_bool.astype(np.float32) if include_hard_contour else None
 
     interior_texture_bool = np.zeros(shape, dtype=bool)
     for roi in norm_rois:
@@ -182,19 +199,17 @@ def _roi_semantic_masks(norm_rois, roi_locked, explicit_unlock):
             x, y, w, h = roi["rect"]
             interior_texture_bool[y:y + h, x:x + w] = True
     interior_texture_bool &= ~hard_contour_bool
-    interior_texture = interior_texture_bool.astype(np.float32)
-    return hard_contour, interior_texture, interior_texture_bool
+    del hard_contour_bool
+    interior_texture_fraction = round(float(np.count_nonzero(interior_texture_bool)) / float(roi_locked.size), 6)
+    interior_texture = interior_texture_bool.astype(np.float32) if include_interior_texture else None
+    return hard_contour, hard_contour_fraction, interior_texture, interior_texture_fraction, interior_texture_bool
 
 
 _DRIFT_STRIP_ROWS = 256
 
 
-def _roi_edge_guard(base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard, suppress):
-    edge_guard = np.array(user_edge_guard, dtype=np.float32, copy=True)
-    if not use_sobel_heuristic:
-        return edge_guard
-    height, width = base_rgb.shape[:2]
-    mag = np.empty((height, width), dtype=np.float32)
+def _fill_sobel_magnitude(base_rgb: np.ndarray, out: np.ndarray) -> None:
+    height = base_rgb.shape[0]
     for y0 in range(0, height, _DRIFT_STRIP_ROWS):
         y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
         sy0 = max(0, y0 - 1)
@@ -203,14 +218,46 @@ def _roi_edge_guard(base_rgb, user_edge_guard, use_sobel_heuristic, sobel_streng
         gx_s = ndimage.sobel(lum_s, axis=1)
         gy_s = ndimage.sobel(lum_s, axis=0)
         mag_s = np.sqrt(gx_s * gx_s + gy_s * gy_s)
-        mag[y0:y1] = mag_s[y0 - sy0:y1 - sy0]
-    ref_scale = max(float(np.percentile(mag, 95)), 25.0)
+        out[y0:y1] = mag_s[y0 - sy0:y1 - sy0]
+
+
+def _roi_edge_guard(
+    base_rgb,
+    existing_edge_guard,
+    use_sobel_heuristic,
+    sobel_strength,
+    max_sobel_guard,
+    explicit_unlock,
+    interior_texture_bool,
+):
+    shape = base_rgb.shape[:2]
+    if not use_sobel_heuristic:
+        if existing_edge_guard is None:
+            return np.zeros(shape, dtype=np.float32)
+        return np.array(existing_edge_guard, dtype=np.float32, copy=True)
+
+    height = shape[0]
     strength = float(sobel_strength)
     max_guard = float(max_sobel_guard)
+    if existing_edge_guard is None:
+        edge_guard = np.empty(shape, dtype=np.float32)
+        _fill_sobel_magnitude(base_rgb, edge_guard)
+        ref_scale = max(float(np.percentile(edge_guard, 95)), 25.0)
+        for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+            y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+            strip = np.clip((edge_guard[y0:y1] / ref_scale) * strength, 0.0, max_guard).astype(np.float32)
+            strip[explicit_unlock[y0:y1] | interior_texture_bool[y0:y1]] = 0.0
+            edge_guard[y0:y1] = strip
+        return edge_guard
+
+    edge_guard = np.array(existing_edge_guard, dtype=np.float32, copy=True)
+    mag = np.empty(shape, dtype=np.float32)
+    _fill_sobel_magnitude(base_rgb, mag)
+    ref_scale = max(float(np.percentile(mag, 95)), 25.0)
     for y0 in range(0, height, _DRIFT_STRIP_ROWS):
         y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
         strip = np.clip((mag[y0:y1] / ref_scale) * strength, 0.0, max_guard).astype(np.float32)
-        strip[suppress[y0:y1]] = 0.0
+        strip[explicit_unlock[y0:y1] | interior_texture_bool[y0:y1]] = 0.0
         np.maximum(edge_guard[y0:y1], strip, out=edge_guard[y0:y1])
     return edge_guard
 
@@ -243,6 +290,54 @@ def _roi_metadata(norm_rois, roi_locked):
     return hard_contour_roi_ids, interior_texture_roi_ids, texture_allowed_roi_ids, roi_summary
 
 
+def _build_protection_receipt(
+    dimensions: list[int],
+    roi_count: int,
+    protected: np.ndarray,
+    lock_info: tuple[list[str], list[str], list[str]],
+    semantic_info: tuple[list[str], list[str], list[str], float, float, list[dict[str, Any]]],
+    sobel_info: tuple[bool, bool],
+) -> dict[str, Any]:
+    locked_ids, forced_lock_ids, unlocked_override_ids = lock_info
+    hard_ids, interior_ids, allowed_ids, hard_frac, interior_frac, roi_summary = semantic_info
+    use_sobel_heuristic, sobel_suppressed = sobel_info
+    return {
+        "schema_version": 1,
+        "dimensions": dimensions,
+        "roi_count": roi_count,
+        "locked_roi_ids": locked_ids,
+        "forced_lock_override_ids": forced_lock_ids,
+        "unlocked_override_ids": unlocked_override_ids,
+        "locked_fraction": round(_mask_fraction_ones(protected), 6),
+        "sobel_heuristic_enabled": bool(use_sobel_heuristic),
+        "sobel_is_semantic_proof": False,
+        "sobel_notice": (
+            "Sobel luminance gradient is a contrast heuristic only (it also fires on skin "
+            "pores/fabric weave and misses low-contrast hardware); it is not semantic proof."
+        ),
+        "hard_contour_roi_ids": hard_ids,
+        "interior_texture_roi_ids": interior_ids,
+        "texture_allowed_roi_ids": allowed_ids,
+        "hard_contour_fraction": hard_frac,
+        "interior_texture_fraction": interior_frac,
+        "sobel_suppressed_in_interior_texture": sobel_suppressed,
+        "roi_summary": roi_summary,
+    }
+
+
+def _merge_protected_strip(roi_locked: np.ndarray, user_protected: np.ndarray | None) -> np.ndarray:
+    if user_protected is not None:
+        height = roi_locked.shape[0]
+        for y0 in range(0, height, _DRIFT_STRIP_ROWS):
+            y1 = min(height, y0 + _DRIFT_STRIP_ROWS)
+            np.maximum(
+                roi_locked[y0:y1],
+                user_protected[y0:y1].astype(np.float32, copy=False),
+                out=roi_locked[y0:y1],
+            )
+    return roi_locked
+
+
 def build_roi_protection_masks(
     base: np.ndarray,
     rois: Sequence[dict[str, Any]],
@@ -252,66 +347,53 @@ def build_roi_protection_masks(
     use_sobel_heuristic: bool = False,
     sobel_strength: float = 0.35,
     max_sobel_guard: float = 0.65,
+    include_masks: Sequence[str] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """Build explicit ROI protection masks while preserving override precedence.
-
-    Precedence order:
-    1. Manifest/default `policy == 'preserve'` locks ROI pixels in `protected`.
-    2. Explicit `override == 'unlock'` clears ROI/heuristic protection for that box.
-    3. Explicit `override == 'lock'` locks the box even if `policy == 'texture_allowed'`.
-    4. Caller-supplied `existing_protected` is preserved monotonically (never weakened).
-    """
+    """Build explicit ROI protection masks while preserving override precedence."""
     base_rgb = _rgb(base, "base")
     shape = base_rgb.shape[:2]
     height, width = shape
     norm_rois = validate_rois(rois, shape)
+    user_protected = _validate_optional_mask(existing_protected, shape, "existing_protected")
+    user_edge_guard = _validate_optional_mask(existing_edge_guard, shape, "existing_edge_guard")
+    if not 0.0 <= float(sobel_strength) <= 1.0 or not 0.0 <= float(max_sobel_guard) < 1.0:
+        raise ValueError("sobel_strength must be in [0, 1] and max_sobel_guard in [0, 1)")
 
-    user_protected = _mask(existing_protected, shape, "existing_protected")
-    user_edge_guard = _mask(existing_edge_guard, shape, "existing_edge_guard")
-
-    if not 0.0 <= float(sobel_strength) <= 1.0:
-        raise ValueError("sobel_strength must be in [0, 1]")
-    if not 0.0 <= float(max_sobel_guard) < 1.0:
-        raise ValueError("max_sobel_guard must be in [0, 1) (heuristic never replaces explicit locks)")
-
-    roi_locked, explicit_unlock, locked_ids, unlocked_override_ids, forced_lock_ids = _roi_lock_masks(norm_rois, shape)
-    protected = np.maximum(user_protected, roi_locked).astype(np.float32)
-
-    hard_contour, interior_texture, interior_texture_bool = _roi_semantic_masks(norm_rois, roi_locked, explicit_unlock)
-    edge_guard = _roi_edge_guard(
-        base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard,
-        explicit_unlock | (interior_texture == 1.0),
+    wanted = (
+        {"protected", "edge_guard", "hard_contour", "interior_texture"}
+        if include_masks is None
+        else set(include_masks)
     )
-    hard_contour_roi_ids, interior_texture_roi_ids, texture_allowed_roi_ids, roi_summary = _roi_metadata(norm_rois, roi_locked)
+    roi_locked, explicit_unlock, locked_ids, unlocked_override_ids, forced_lock_ids = _roi_lock_masks(norm_rois, shape)
+    hard_contour, hard_frac, interior_texture, interior_frac, interior_texture_bool = _roi_semantic_masks(
+        norm_rois, roi_locked, explicit_unlock,
+        include_hard_contour="hard_contour" in wanted,
+        include_interior_texture="interior_texture" in wanted,
+    )
+    edge_guard = (
+        _roi_edge_guard(
+            base_rgb, user_edge_guard, use_sobel_heuristic, sobel_strength, max_sobel_guard,
+            explicit_unlock, interior_texture_bool,
+        ) if "edge_guard" in wanted else None
+    )
+    sobel_suppressed = bool(use_sobel_heuristic and np.any(interior_texture_bool))
+    del explicit_unlock, interior_texture_bool
 
-    receipt = {
-        "schema_version": 1,
-        "dimensions": [width, height],
-        "roi_count": len(norm_rois),
-        "locked_roi_ids": locked_ids,
-        "forced_lock_override_ids": forced_lock_ids,
-        "unlocked_override_ids": unlocked_override_ids,
-        "locked_fraction": round(float(np.mean(protected == 1.0)), 6),
-        "sobel_heuristic_enabled": bool(use_sobel_heuristic),
-        "sobel_is_semantic_proof": False,
-        "sobel_notice": (
-            "Sobel luminance gradient is a contrast heuristic only (it also fires on skin "
-            "pores/fabric weave and misses low-contrast hardware); it is not semantic proof."
-        ),
-        "hard_contour_roi_ids": hard_contour_roi_ids,
-        "interior_texture_roi_ids": interior_texture_roi_ids,
-        "texture_allowed_roi_ids": texture_allowed_roi_ids,
-        "hard_contour_fraction": round(float(np.mean(hard_contour == 1.0)), 6),
-        "interior_texture_fraction": round(float(np.mean(interior_texture == 1.0)), 6),
-        "sobel_suppressed_in_interior_texture": bool(use_sobel_heuristic and np.any(interior_texture_bool)),
-        "roi_summary": roi_summary,
-    }
-    return {
-        "protected": protected,
-        "edge_guard": edge_guard,
-        "hard_contour": hard_contour,
-        "interior_texture": interior_texture,
-    }, receipt
+    hard_ids, interior_ids, allowed_ids, roi_summary = _roi_metadata(norm_rois, roi_locked)
+    protected = _merge_protected_strip(roi_locked, user_protected)
+    receipt = _build_protection_receipt(
+        [width, height],
+        len(norm_rois),
+        protected,
+        (locked_ids, forced_lock_ids, unlocked_override_ids),
+        (hard_ids, interior_ids, allowed_ids, hard_frac, interior_frac, roi_summary),
+        (use_sobel_heuristic, sobel_suppressed),
+    )
+    masks_out = {k: v for k, v in (
+        ("protected", protected), ("edge_guard", edge_guard),
+        ("hard_contour", hard_contour), ("interior_texture", interior_texture),
+    ) if v is not None}
+    return masks_out, receipt
 
 
 def _estimate_patch_shift(
@@ -489,9 +571,9 @@ def _coherence_flag(images, texture_allowed, area, coherence, minimum):
     return not (images.master is not None and unlocked)
 
 
-def _screen_blocks(images, texture_allowed, settings):
+def _screen_blocks(images, texture_allowed, settings, *, include_drift_guard_mask: bool = True):
     height, width = images.base.shape[:2]
-    guard = np.zeros((height, width), dtype=np.float32)
+    guard = np.zeros((height, width), dtype=np.float32) if include_drift_guard_mask else None
     step = min(settings.block_size, height, width)
     evaluated = flagged = 0
     max_shift = 0.0
@@ -516,16 +598,19 @@ def _screen_blocks(images, texture_allowed, settings):
                 images, texture_allowed, area, coherence, settings.min_edge_coherence
             ):
                 flagged += 1
-                severe = shift >= settings.shift_fail_px or (
-                    coherence is not None and coherence < settings.min_edge_coherence - 0.15
-                )
-                guard[area] = max(float(guard[area].max()), 1.0 if severe else 0.6)
-    return {
+                if guard is not None:
+                    severe = shift >= settings.shift_fail_px or (
+                        coherence is not None and coherence < settings.min_edge_coherence - 0.15
+                    )
+                    guard[area] = max(float(guard[area].max()), 1.0 if severe else 0.6)
+    out = {
         "blocks_evaluated": evaluated, "blocks_flagged": flagged,
         "max_block_shift_px": max_shift,
         "min_block_coherence": round(min(coherence_values), 4) if coherence_values else None,
-        "drift_guard_mask": guard,
     }
+    if guard is not None:
+        out["drift_guard_mask"] = guard
+    return out
 
 
 def _locked_mismatches(images):
@@ -606,6 +691,7 @@ def screen_internal_drift(
     shift_warn_px: float = 1.5,
     shift_fail_px: float = 2.5,
     min_edge_coherence: float = 0.80,
+    include_drift_guard_mask: bool = True,
 ) -> dict[str, Any]:
     """Screen aligned candidate/master passes for internal spatial drift and exact-lock violations."""
     settings = _DriftSettings(block_size, search_radius, shift_warn_px, shift_fail_px, min_edge_coherence)
@@ -625,7 +711,12 @@ def screen_internal_drift(
     norm_rois = validate_rois(rois, shape)
     images = _DriftImages(base_rgb, cand_rgb, master_rgb, prot_mask)
     locked, texture_allowed = _drift_roi_maps(norm_rois, shape)
-    blocks = _screen_blocks(images, texture_allowed, settings)
+    blocks = _screen_blocks(
+        images,
+        texture_allowed,
+        settings,
+        include_drift_guard_mask=include_drift_guard_mask,
+    )
     mismatches = _locked_mismatches(images)
     roi_reports = [_screen_roi(images, roi, locked, settings) for roi in norm_rois]
     verdict = _overall_verdict(blocks, roi_reports, mismatches, master_rgb is not None, settings)
