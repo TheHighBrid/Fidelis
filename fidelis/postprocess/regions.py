@@ -103,6 +103,17 @@ def _validate_compose_inputs(base, texture, output_dtype):
     return target_dtype
 
 
+def _alpha_from_strips(skin, hair, fabric, prot, conf, edge, interior, blend):
+    if interior is not None and edge is not None:
+        edge = edge * (1.0 - interior)
+    total = np.maximum(1.0, skin + hair + fabric)
+    alpha = (skin * blend.skin + hair * blend.hair + fabric * blend.fabric) / total
+    alpha *= conf * (1.0 - prot)
+    if edge is not None:
+        alpha *= 1.0 - edge * blend.edge_protection
+    return np.clip(alpha, 0.0, 1.0)
+
+
 def _strip_alpha(masks, y0, y1, width, blend):
     skin = _mask_strip(masks["skin"], y0, y1, width)
     hair = _mask_strip(masks["hair"], y0, y1, width)
@@ -110,13 +121,12 @@ def _strip_alpha(masks, y0, y1, width, blend):
     prot = _mask_strip(masks["protected"], y0, y1, width)
     conf = _mask_strip(masks["confidence"], y0, y1, width)
     edge = _mask_strip(masks["edge_guard"], y0, y1, width)
-    if masks["interior_texture"] is not None:
-        edge = edge * (1.0 - _mask_strip(masks["interior_texture"], y0, y1, width))
-    total = np.maximum(1.0, skin + hair + fabric)
-    alpha = (skin * blend.skin + hair * blend.hair + fabric * blend.fabric) / total
-    alpha *= conf * (1.0 - prot)
-    alpha *= 1.0 - edge * blend.edge_protection
-    return np.clip(alpha, 0.0, 1.0), prot
+    interior = (
+        _mask_strip(masks["interior_texture"], y0, y1, width)
+        if masks["interior_texture"] is not None
+        else None
+    )
+    return _alpha_from_strips(skin, hair, fabric, prot, conf, edge, interior, blend), prot
 
 
 def _compose_strip(base_strip, tex_strip, alpha_strip, prot_strip, spec):
@@ -130,23 +140,9 @@ def _compose_strip(base_strip, tex_strip, alpha_strip, prot_strip, spec):
     return res_strip
 
 
-def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
-                    protected=None, confidence=None, edge_guard=None,
-                    interior_texture=None,
-                    blend=None, output_dtype=None, return_alpha: bool = True):
-    """Return (sRGB result at requested precision, float32 effective alpha or None).
-
-    Masks are H x W floats in [0,1] on the exact base grid. Overlapping semantic
-    probabilities normalize to at most one; unclassified mass stays base.
-    Confidence is required for any generated contribution (missing means zero).
-    Protected=1 is an exact lock; fractional values attenuate alpha. The optional
-    edge guard is a caller-supplied heuristic, not hardware/seam segmentation.
-    This function verifies shape, not internal spatial registration.
-    """
+def _build_compose_spec(base, texture, blend, output_dtype):
     if blend is None:
         blend = RegionBlend()
-    base = np.asarray(base)
-    texture = np.asarray(texture)
     target_dtype = _validate_compose_inputs(base, texture, output_dtype)
     source_max = np.iinfo(base.dtype).max
     output_max = np.iinfo(target_dtype).max
@@ -158,6 +154,67 @@ def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
         output_max=output_max,
         scale_factor=output_max // source_max,
     )
+    return spec, target_dtype
+
+
+def compose_regions_streaming(base, texture, strip_masks_fn, *,
+                              blend=None, output_dtype=None, return_alpha=False):
+    """Compose aligned passes strip-by-strip using a per-strip mask callback."""
+    base = np.asarray(base)
+    texture = np.asarray(texture)
+    spec, target_dtype = _build_compose_spec(base, texture, blend, output_dtype)
+    height, width = base.shape[:2]
+    result = np.empty(base.shape, dtype=target_dtype)
+    alpha_out = np.empty((height, width), dtype=np.float32) if return_alpha else None
+    for y0 in range(0, height, _COMPOSE_STRIP_ROWS):
+        y1 = min(height, y0 + _COMPOSE_STRIP_ROWS)
+        s_masks = strip_masks_fn(y0, y1, width)
+        rows = y1 - y0
+        zeros = np.zeros((rows, width), dtype=np.float32)
+        prot = s_masks.get("protected")
+        prot = zeros if prot is None else prot
+        alpha = _alpha_from_strips(
+            s_masks.get("skin") if s_masks.get("skin") is not None else zeros,
+            s_masks.get("hair") if s_masks.get("hair") is not None else zeros,
+            s_masks.get("fabric") if s_masks.get("fabric") is not None else zeros,
+            prot,
+            s_masks.get("confidence") if s_masks.get("confidence") is not None else zeros,
+            s_masks.get("edge_guard"),
+            s_masks.get("interior_texture"),
+            spec.blend,
+        )
+        if alpha_out is not None:
+            alpha_out[y0:y1] = alpha
+        result[y0:y1] = _compose_strip(base[y0:y1], texture[y0:y1], alpha, prot, spec)
+    return result, alpha_out
+
+
+def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
+                    protected=None, confidence=None, edge_guard=None,
+                    interior_texture=None,
+                    blend=None, output_dtype=None, return_alpha=True,
+                    strip_masks_fn=None):
+    """Return (sRGB result at requested precision, float32 effective alpha or None).
+
+    Masks are H x W floats in [0,1] on the exact base grid. Overlapping semantic
+    probabilities normalize to at most one; unclassified mass stays base.
+    Confidence is required for any generated contribution (missing means zero).
+    Protected=1 is an exact lock; fractional values attenuate alpha. The optional
+    edge guard is a caller-supplied heuristic, not hardware/seam segmentation.
+    This function verifies shape, not internal spatial registration.
+    """
+    if strip_masks_fn is not None:
+        return compose_regions_streaming(
+            base,
+            texture,
+            strip_masks_fn,
+            blend=blend,
+            output_dtype=output_dtype,
+            return_alpha=return_alpha,
+        )
+    base = np.asarray(base)
+    texture = np.asarray(texture)
+    spec, target_dtype = _build_compose_spec(base, texture, blend, output_dtype)
     height, width = base.shape[:2]
     shape = (height, width)
     masks = {
@@ -173,7 +230,7 @@ def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
     alpha_out = np.empty(shape, dtype=np.float32) if return_alpha else None
     for y0 in range(0, height, _COMPOSE_STRIP_ROWS):
         y1 = min(height, y0 + _COMPOSE_STRIP_ROWS)
-        s_alpha, s_prot = _strip_alpha(masks, y0, y1, width, blend)
+        s_alpha, s_prot = _strip_alpha(masks, y0, y1, width, spec.blend)
         if alpha_out is not None:
             alpha_out[y0:y1] = s_alpha
         result[y0:y1] = _compose_strip(base[y0:y1], texture[y0:y1], s_alpha, s_prot, spec)

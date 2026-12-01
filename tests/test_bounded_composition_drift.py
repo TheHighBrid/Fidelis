@@ -318,6 +318,132 @@ class BoundedCompositionDriftTests(unittest.TestCase):
                     self.assertEqual(lean_res.drift_report, full_d)
                     self.assertNotIn("drift_guard_mask", lean_res.drift_report or {})
 
+    def test_bounded_sobel_percentile_and_plateau_stay_within_sample_budget(self) -> None:
+        rng = np.random.default_rng(133)
+        flat_mostly = np.full((96, 88, 3), 40, dtype=np.uint8)
+        flat_mostly[82:, :] = rng.integers(0, 256, (14, 88, 3), dtype=np.uint8)
+        plateau_with_sparse_edges = np.full((96, 88, 3), 40, dtype=np.uint8)
+        plateau_with_sparse_edges[88:, 70:] = rng.integers(0, 256, (8, 18, 3), dtype=np.uint8)
+        scenes = [
+            ("textured", rng.integers(0, 256, (131, 149, 3), dtype=np.uint8)),
+            ("uniform", np.full((64, 72, 3), 128, dtype=np.uint8)),
+            ("mostly_flat_with_edges", flat_mostly),
+            ("plateau_at_95th", plateau_with_sparse_edges),
+        ]
+        for label, base in scenes:
+            with self.subTest(scene=label):
+                lum = roi_protection._luminance(base)
+                _, _, mag = roi_protection._gradients(lum)
+                expected_scale = max(float(np.percentile(mag, 95)), 25.0)
+                with (
+                    patch.object(roi_protection, "_EDGE_GUARD_MEM_THRESHOLD", 0),
+                    patch.object(roi_protection, "_DRIFT_STRIP_ROWS", 16),
+                    patch.object(roi_protection, "_MAX_PERCENTILE_SAMPLES", 512),
+                ):
+                    bounded_scale = roi_protection.compute_sobel_ref_scale(base)
+                    self.assertLessEqual(abs(bounded_scale - expected_scale), 1e-4)
+                    masks, _ = roi_protection.build_roi_protection_masks(
+                        base,
+                        [{"id": "fab", "kind": "fabric", "policy": "texture_allowed", "rect": [8, 8, 24, 24]}],
+                        use_sobel_heuristic=True,
+                    )
+                expected_guard = np.clip((mag / expected_scale) * 0.35, 0.0, 0.65).astype(np.float32)
+                expected_guard[8:32, 8:32] = 0.0
+                np.testing.assert_allclose(masks["edge_guard"], expected_guard, atol=1e-6)
+
+    def test_streaming_runner_guard_and_drift_match_full_frame_reference_bit_for_bit(self) -> None:
+        from PIL import Image
+        from fidelis.engine.restoration_runner import RestorationRunner
+
+        rng = np.random.default_rng(134)
+        src = rng.integers(10, 245, (32, 28, 3), dtype=np.uint8)
+        th, tw = src.shape[0] * 4, src.shape[1] * 4
+
+        class _PerturbedBackend:
+            model_id = "perturbed"
+            backend_name = "perturbed"
+            weights_sha256 = "0" * 64
+
+            def restore(self, source_rgb, *, base_4x, scale, target_shape, case_id=None):
+                cand = np.clip(
+                    base_4x.astype(np.int16) + rng.integers(-25, 26, target_shape), 0, 255
+                ).astype(np.uint8)
+                cand[40:72, 40:72] = np.roll(base_4x[40:72, 40:72], shift=2, axis=1)
+                return cand, {"test": True}
+
+        rois = [
+            {"id": "logo_lock", "kind": "logo", "policy": "preserve", "override": None, "rect": [4, 4, 28, 28]},
+            {"id": "skin_tex", "kind": "skin", "policy": "texture_allowed", "override": None, "rect": [12, 36, 36, 40]},
+            {"id": "hair_tex", "kind": "hair", "policy": "texture_allowed", "override": None, "rect": [36, 12, 32, 32]},
+            {"id": "fab_tex", "kind": "fabric", "policy": "texture_allowed", "override": None, "rect": [44, 44, 44, 48]},
+            {"id": "forced_lock", "kind": "fabric", "policy": "texture_allowed", "override": "lock", "rect": [52, 52, 16, 16]},
+            {"id": "unlocked_seam", "kind": "seam", "policy": "preserve", "override": "unlock", "rect": [72, 20, 24, 24]},
+        ]
+        blend = regions.RegionBlend(skin=0.6, hair=0.4, fabric=0.8, edge_protection=0.5)
+        runner = RestorationRunner(_PerturbedBackend())
+
+        for use_sobel in (False, True):
+            with self.subTest(use_sobel=use_sobel):
+                with (
+                    patch.object(regions, "_COMPOSE_STRIP_ROWS", 16),
+                    patch.object(roi_protection, "_DRIFT_STRIP_ROWS", 16),
+                    patch.object(roi_protection, "_EDGE_GUARD_MEM_THRESHOLD", 0),
+                ):
+                    res = runner.run(
+                        src, scale=4, rois=rois, roi_space="target",
+                        apply_texture_guard=True, blend=blend,
+                        use_sobel_heuristic=use_sobel, include_drift_guard_mask=False,
+                    )
+
+                base_4x = np.asarray(
+                    Image.fromarray(src).resize((tw, th), Image.Resampling.BICUBIC),
+                    dtype=np.uint8,
+                )
+                ref_masks, ref_receipt = roi_protection.build_roi_protection_masks(
+                    base_4x, rois, use_sobel_heuristic=use_sobel
+                )
+                skin_m = np.zeros((th, tw), dtype=np.float32)
+                hair_m = np.zeros((th, tw), dtype=np.float32)
+                fab_m = np.zeros((th, tw), dtype=np.float32)
+                skin_m[36:76, 12:48] = 1.0
+                hair_m[12:44, 36:68] = 1.0
+                fab_m[44:92, 44:88] = 1.0
+                fab_m[52:68, 52:68] = 1.0
+                fab_m[20:44, 72:96] = 1.0
+                unlock_m = np.zeros((th, tw), dtype=np.float32)
+                unlock_m[20:44, 72:96] = 1.0
+                perm = np.maximum(
+                    ref_masks["interior_texture"],
+                    np.clip(skin_m + hair_m + fab_m, 0.0, 1.0),
+                )
+                perm = np.maximum(perm, unlock_m) * (1.0 - ref_masks["protected"])
+                ref_img, _ = _reference_compose(
+                    base_4x, res.raw_candidate,
+                    skin=skin_m * perm, hair=hair_m * perm, fabric=fab_m * perm,
+                    protected=ref_masks["protected"], confidence=perm,
+                    edge_guard=ref_masks["edge_guard"], interior_texture=perm, blend=blend,
+                )
+                ref_drift = roi_protection.screen_internal_drift(
+                    base_4x, ref_img, rois=rois, protected=ref_masks["protected"],
+                    include_drift_guard_mask=False,
+                )
+                np.testing.assert_array_equal(res.image, ref_img)
+                self.assertEqual(res.guard_receipt, ref_receipt)
+                self.assertEqual(res.drift_report, ref_drift)
+
+                corrupt = ref_img.copy()
+                corrupt[8, 8, 0] ^= 0xFF
+                corr_ref = roi_protection.screen_internal_drift(
+                    base_4x, ref_img, rois=rois, protected=ref_masks["protected"],
+                    master=corrupt, include_drift_guard_mask=False,
+                )
+                corr_bnd = roi_protection.screen_internal_drift(
+                    base_4x, ref_img, rois=rois, master=corrupt,
+                    include_drift_guard_mask=False, lock_from_rois=True,
+                )
+                self.assertEqual(corr_bnd, corr_ref)
+                self.assertGreater(corr_bnd["locked_pixel_mismatches"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

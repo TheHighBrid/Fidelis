@@ -1,6 +1,19 @@
 # Current progress and evidence checkpoint
 
-> **Macro `RealeSR-general-v3` (`blend0.35`) batch1 evidence & `audition-melato.py` fail-closed gate fix (2026-12-01, base `fc0009e`):**
+> **Strip-streaming `RestorationRunner`, `compose_regions` & plateau-safe ROI protection (2026-12-01, PR `#164` on `b84bbed`):**
+> On `work/f13-bounded-runner-roi-20261201` (rebased onto `origin/main` `b84bbed` / PR `#165`),
+> added 256-row `compose_regions_streaming` / `strip_masks_fn` (`fidelis/postprocess/regions.py`),
+> strip-only `build_roi_guard_receipt`, plateau-peeling `_bounded_sobel_percentile_95` (`_MAX_PERCENTILE_SAMPLES = 1_000_000`,
+> fixing Codex P2 on flat/edge plateaus), and strip `lock_from_rois` drift screening (`fidelis/postprocess/roi_protection.py`),
+> plus strip-callback texture guard composition in `fidelis/engine/restoration_runner.py`
+> (`tests/test_bounded_composition_drift.py`). Directly measured on Apple M1 (`23.04 MP`, `fc0009e` baseline vs branch):
+> `RestorationRunner.run()` peak memory footprint dropped from `1,076,987,440` B (`1027.1 MiB`) to **`526,238,968` B (`501.9 MiB`)** (`-51.1%`, `0` swaps),
+> and `run_model_vs_bicubic_audition(..., generate_html=True)` dropped from `1,162,086,032` B (`1.08 GiB`) to **`814,105,968` B (`776.4 MiB`)** (`-29.9%`, `0` swaps).
+> Full suite: **`703/703`** unittest (`140.118 s`), **`149/149`** pytest (`73.73 s`), all 7 shell suites, Node syntax/DOM/contract checks, and `git diff --check` passed.
+> `MEL-66` (`F13`) remains `In Progress`; `E2..E4` external gates stay open.
+> [Checkpoint](checkpoints/2026-12-01-strip-streaming-runner-roi.md).
+
+> **Macro `RealeSR-general-v3` (`blend0.35`) batch1 evidence & `audition-melato.py` fail-closed gate fix (2026-12-01, merged PR `#165` `b84bbed`):**
 > Recorded the completed `$0`-cost two-case macro calibration diagnostic from
 > `2aa88e4` (`mac_woven_neck_label` `3236×2000 → 12944×8000` / `103.5 MP` and
 > `mac_twin_needle_topstitch` `2200×3300 → 8800×13200` / `116.2 MP` under
