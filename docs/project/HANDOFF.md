@@ -1,5 +1,23 @@
 # Fresh-context handoff
 
+## `163.8 MP` `mac_debossed_leather_stamp` `RealeSR-general-v3` (`blend0.35`) diagnostic & `backlog.json` reconciliation · 2026-12-01
+
+On `work/f13-macro-debossed-20261201` (based on clean `origin/main` `47c81fb` / PR `#164`),
+[checkpoint](checkpoints/2026-12-01-macro-debossed-blend035.md) records the completed `$0`-cost
+`RealeSR-general-v3` (`detail_blend_weight: 0.35`) diagnostic on non-conflicted Public-Domain
+macro case `mac_debossed_leather_stamp` (`3917×2614 → 15668×10456`, `163.8 MP`,
+`474.60 s` real, `2.29 GiB` max RSS, `4.05 GiB` peak memory footprint, `0` swaps):
+`PASS_MATERIAL_DETAIL` (`drift: PASS`, `160,230` blocks, `0` flagged, `0.0 px` max shift,
+`0` locked mismatches, CRC-verified PNGs, guarded output bitwise equal to `bicubic_4x.png`
+while raw `.npy` checkpoints stay preserved separately; `acceptance_summary.json` remains
+`overall_status: "failed"`), plus `docs/project/backlog.json` reconciliation to `47c81fb`
+(PR `#164`/`#165`). Remaining on-disk calibration sources (`mac_keyhole_buttonhole` `195.1 MP`,
+`tex_charmeuse_satin` `646.5 MP`) are gated on freeing `/` disk headroom (`1.6 GiB` free
+after this run); external `E2..E4` gates stay unchanged (`#134` split/slot reconciliation,
+`mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial
+license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA,
+`F13` 30-case blind ballots, `F16` dual-owner release signoff).
+
 ## Strip-streaming `RestorationRunner`, `compose_regions` & plateau-safe ROI protection · 2026-12-01
 
 On `work/f13-bounded-runner-roi-20261201` (PR `#164`, rebased onto `origin/main` `b84bbed` / PR `#165`),
