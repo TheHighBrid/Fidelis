@@ -178,10 +178,6 @@ class MultiDiffusionTiler:
             self._accumulate_all_tiles(
                 image,
                 tiles,
-                in_h=in_h,
-                in_w=in_w,
-                in_overlap=in_overlap,
-                channels=channels,
                 tile_fn=tile_fn,
                 progress_callback=progress_callback,
                 add_fn=lambda oy1, oy2, ox1, ox2, weighted_tile, w_mat: (
@@ -215,10 +211,6 @@ class MultiDiffusionTiler:
                 self._accumulate_all_tiles(
                     image,
                     tiles,
-                    in_h=in_h,
-                    in_w=in_w,
-                    in_overlap=in_overlap,
-                    channels=channels,
                     tile_fn=tile_fn,
                     progress_callback=progress_callback,
                     add_fn=_add_memmap,
@@ -242,64 +234,75 @@ class MultiDiffusionTiler:
 
         return output
 
+    @staticmethod
+    def _prepare_tile_output(
+        raw_tile: object,
+        expected_shape: tuple[int, int, int],
+        tile_number: int,
+    ) -> np.ndarray:
+        tile_out = np.asarray(raw_tile)
+        if tile_out.ndim == 2:
+            tile_out = tile_out[..., np.newaxis]
+        if tile_out.shape != expected_shape:
+            raise ValueError(
+                f"Tile {tile_number} returned shape {tile_out.shape}, expected {expected_shape}"
+            )
+        if not (
+            np.issubdtype(tile_out.dtype, np.integer)
+            or np.issubdtype(tile_out.dtype, np.floating)
+        ) or not np.all(np.isfinite(tile_out)):
+            raise ValueError(f"Tile {tile_number} returned non-finite or non-numeric pixels")
+        return tile_out.astype(np.float32)
+
+    def _tile_weight_matrix(
+        self,
+        box: tuple[int, int, int, int],
+        in_shape: tuple[int, int],
+        overlap_px: int,
+        tile_hw: tuple[int, int],
+    ) -> np.ndarray:
+        iy1, iy2, ix1, ix2 = box
+        in_h, in_w = in_shape
+        th, tw = tile_hw
+        if self.weight_type == "gaussian":
+            return generate_gaussian_weights(th, tw)[..., np.newaxis]
+        return generate_cosine_weights(
+            th,
+            tw,
+            overlap_px,
+            overlap_px,
+            fade_top=iy1 > 0,
+            fade_bottom=iy2 < in_h,
+            fade_left=ix1 > 0,
+            fade_right=ix2 < in_w,
+        )[..., np.newaxis]
+
     def _accumulate_all_tiles(
         self,
         image: np.ndarray,
         tiles: list[tuple[int, int, int, int]],
         *,
-        in_h: int,
-        in_w: int,
-        in_overlap: int,
-        channels: int,
         tile_fn: Callable[[np.ndarray], np.ndarray],
         progress_callback: Callable[[float], None] | None,
         add_fn: Callable[[int, int, int, int, np.ndarray, np.ndarray], object],
     ) -> None:
+        in_h, in_w = image.shape[:2]
+        channels = image.shape[2] if image.ndim == 3 else 1
+        in_tile_size = self.tile_size // self.scale
+        overlap_px = min(self.overlap // self.scale, in_tile_size - 1) * self.scale
         total_tiles = len(tiles)
-        for idx, (iy1, iy2, ix1, ix2) in enumerate(tiles):
-            tile_in = image[iy1:iy2, ix1:ix2]
-            tile_out = np.asarray(tile_fn(tile_in))
-            if tile_out.ndim == 2:
-                tile_out = tile_out[..., np.newaxis]
-
-            expected_shape = (
-                (iy2 - iy1) * self.scale,
-                (ix2 - ix1) * self.scale,
-                channels,
+        for idx, box in enumerate(tiles):
+            iy1, iy2, ix1, ix2 = box
+            expected_shape = ((iy2 - iy1) * self.scale, (ix2 - ix1) * self.scale, channels)
+            tile_out = self._prepare_tile_output(
+                tile_fn(image[iy1:iy2, ix1:ix2]),
+                expected_shape,
+                idx + 1,
             )
-            if tile_out.shape != expected_shape:
-                raise ValueError(
-                    f"Tile {idx + 1} returned shape {tile_out.shape}, expected {expected_shape}"
-                )
-            if not (
-                np.issubdtype(tile_out.dtype, np.integer)
-                or np.issubdtype(tile_out.dtype, np.floating)
-            ) or not np.all(np.isfinite(tile_out)):
-                raise ValueError(f"Tile {idx + 1} returned non-finite or non-numeric pixels")
-            tile_out = tile_out.astype(np.float32)
             th, tw = tile_out.shape[:2]
-
-            # Fade only edges shared with another tile. The image perimeter
-            # stays fully weighted, avoiding dark/black output borders.
-            if self.weight_type == "gaussian":
-                w_mat = generate_gaussian_weights(th, tw)
-            else:
-                overlap_px = in_overlap * self.scale
-                w_mat = generate_cosine_weights(
-                    th, tw, overlap_px, overlap_px,
-                    fade_top=iy1 > 0,
-                    fade_bottom=iy2 < in_h,
-                    fade_left=ix1 > 0,
-                    fade_right=ix2 < in_w,
-                )
-            w_mat = w_mat[..., np.newaxis]
-
-            oy1 = iy1 * self.scale
-            oy2 = oy1 + th
-            ox1 = ix1 * self.scale
-            ox2 = ox1 + tw
-            add_fn(oy1, oy2, ox1, ox2, tile_out * w_mat, w_mat)
-
+            w_mat = self._tile_weight_matrix(box, (in_h, in_w), overlap_px, (th, tw))
+            oy1, ox1 = iy1 * self.scale, ix1 * self.scale
+            add_fn(oy1, oy1 + th, ox1, ox1 + tw, tile_out * w_mat, w_mat)
             if progress_callback:
                 progress_callback((idx + 1) / total_tiles)
 
