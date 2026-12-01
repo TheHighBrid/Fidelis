@@ -110,7 +110,8 @@ def _build_single_image_case(
 
 
 def _automated_gate_flags(cases: list[dict[str, Any]]) -> dict[str, bool]:
-    if not cases:
+    details = [c.get("detail_metrics") for c in cases]
+    if not cases or any(not isinstance(dm, dict) for dm in details):
         return {
             "interior_texture_passed": False,
             "oversharpen_restraint_passed": False,
@@ -119,16 +120,16 @@ def _automated_gate_flags(cases: list[dict[str, Any]]) -> dict[str, bool]:
         }
     return {
         "interior_texture_passed": all(
-            bool(c.get("detail_metrics", {}).get("interior_texture_passed", False)) for c in cases
+            bool(dm.get("interior_texture_passed", False)) for dm in details
         ),
         "oversharpen_restraint_passed": all(
-            bool(c.get("detail_metrics", {}).get("oversharpen_restraint_passed", False)) for c in cases
+            bool(dm.get("oversharpen_restraint_passed", False)) for dm in details
         ),
         "fabric_weave_passed": all(
-            bool(c.get("detail_metrics", {}).get("fabric_weave_passed", True)) for c in cases
+            bool(dm.get("fabric_weave_passed", True)) for dm in details
         ),
         "hardware_seam_passed": all(
-            bool(c.get("detail_metrics", {}).get("hardware_seam_passed", True)) for c in cases
+            bool(dm.get("hardware_seam_passed", True)) for dm in details
         ),
     }
 

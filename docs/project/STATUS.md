@@ -1,6 +1,20 @@
 # Current progress and evidence checkpoint
 
-> **Bounded `RestorationRunner`, ROI protection, `compose_regions` & audition memory (2026-12-01, post-PR `#162`):**
+> **Macro `RealeSR-general-v3` (`blend0.35`) batch1 evidence & `audition-melato.py` fail-closed gate fix (2026-12-01, base `fc0009e`):**
+> Recorded the completed `$0`-cost two-case macro calibration diagnostic from
+> `2aa88e4` (`mac_woven_neck_label` `3236×2000 → 12944×8000` / `103.5 MP` and
+> `mac_twin_needle_topstitch` `2200×3300 → 8800×13200` / `116.2 MP` under
+> `RealeSR-general-v3`, `detail_blend_weight: 0.35`): both passed
+> `PASS_MATERIAL_DETAIL` (`0` locked mismatches, `0.0 px` max shift, CRC-verified
+> full-frame and `100%`/`200%` crop PNGs, guarded outputs bitwise equal to
+> `bicubic_4x.png` while raw `.npy` checkpoints remain preserved separately;
+> `acceptance_summary.json` stays `overall_status: "failed"`). Fixed
+> `_automated_gate_flags` in `scripts/audition-melato.py` so `None` or
+> non-dict `detail_metrics` entries fail closed instead of raising
+> `AttributeError`, with regression coverage in `tests/test_audition_receipt.py`.
+> [Checkpoint](checkpoints/2026-12-01-macros-blend035-batch1.md).
+
+> **Bounded `RestorationRunner`, ROI protection, `compose_regions` & audition memory (2026-12-01, merged PR `#163` `fc0009e`):**
 > On `work/f13-bounded-runner-roi-memory`, added `return_alpha=False` to `compose_regions`
 > (`fidelis/postprocess/regions.py`), eliminated redundant full-frame `float32`/`bool` mask
 > allocations with `include_masks` / `include_drift_guard_mask` flags in `fidelis/postprocess/roi_protection.py`, skipped
@@ -15,7 +29,7 @@
 > `git diff --check` passed. `MEL-66` (`F13`) remains `In Progress`; `E2..E4` external gates stay open.
 > [Checkpoint](checkpoints/2026-12-01-bounded-runner-roi-memory.md).
 
-> **Audition HTML crop-link encoding fix & `main` (`4aa8881`, PR #161) reconciliation (2026-12-01, merged PR `#162`):**
+> **Audition HTML crop-link encoding fix & `main` (`4aa8881`, PR #161) reconciliation (2026-12-01, merged PR `#162` `0cfa258`):**
 > Reconciled `docs/project/STATUS.md`, `docs/project/HANDOFF.md`, and `docs/project/backlog.json`
 > to `origin/main` (`4aa8881`, including PR #158 `4cab7b5`, PR #159 `e86641c`,
 > PR #160 `e8e4308`, and PR #161 `4aa8881`), and fixed the unresolved Codex P2 finding from PR #159 in
