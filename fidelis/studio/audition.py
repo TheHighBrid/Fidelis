@@ -33,7 +33,7 @@ from fidelis.engine.restoration_runner import (
 from fidelis.eval.benchmark_suite import BenchmarkSuite
 from fidelis.eval.comparators import build_blind_pairwise_manifest
 from fidelis.postprocess.roi_protection import VALID_POLICIES, VALID_ROI_KINDS
-from fidelis.studio.png import write_rgb_png_rows
+from fidelis.studio.png import write_rgb_png, write_rgb_png_rows
 
 _MAX_INLINE_HTML_PNG_BYTES = 4 * 1024 * 1024
 _MAX_TOTAL_INLINE_HTML_BYTES = 32 * 1024 * 1024
@@ -126,6 +126,13 @@ def _screened_audition_outcome(detail_metrics, drift_report):
         reason = "protected_pixel_mismatch" if locked_mismatches > 0 else "geometric_drift"
         outcome["failure_reasons"].append(reason)
     return outcome
+
+
+def _write_rgb_png_file(pixels: np.ndarray, path: Path) -> None:
+    """Stream an RGB uint8 PNG to disk without creating a full-frame Pillow copy."""
+    arr = _validate_rgb_uint8(pixels, "png_pixels")
+    with path.open("wb") as stream:
+        write_rgb_png(arr, stream)
 
 
 def _write_zoomed_crop_png(pixels: np.ndarray, zoom: int, path: Path) -> None:
@@ -490,7 +497,6 @@ def _run_single_case_audition(
     case_dir = out_dir / "cases" / case_id
     case_dir.mkdir(parents=True, exist_ok=True)
 
-    bicubic_rgb = _bicubic_upscale(src, tw, th)
     target_rois = _normalize_rois_for_guard(
         rois, source_shape=(sh, sw), target_shape=(th, tw), roi_space=roi_space
     )
@@ -506,12 +512,13 @@ def _run_single_case_audition(
         case_id=case_id,
     )
 
+    bicubic_rgb = _bicubic_upscale(src, tw, th)
     src_path = case_dir / "source_1x.png"
     cand_path = case_dir / "candidate_4x.png"
     bic_path = case_dir / "bicubic_4x.png"
-    Image.fromarray(src).save(src_path, format="PNG")
-    Image.fromarray(result.image).save(cand_path, format="PNG")
-    Image.fromarray(bicubic_rgb).save(bic_path, format="PNG")
+    _write_rgb_png_file(src, src_path)
+    _write_rgb_png_file(result.image, cand_path)
+    _write_rgb_png_file(bicubic_rgb, bic_path)
     source_file_sha = _checkpoint_sha256_file(src_path)
 
     suite = BenchmarkSuite()
@@ -742,7 +749,6 @@ def run_model_vs_bicubic_audition(
         else:
             tw, th = sw * scale, sh * scale
 
-        bicubic_rgb = _bicubic_upscale(source_rgb, tw, th)
         roi_space = str(raw_case.get("roi_space", "auto"))
         raw_rois = raw_case.get("rois") or ()
         target_rois = _normalize_rois_for_guard(
@@ -797,12 +803,13 @@ def run_model_vs_bicubic_audition(
             raw_checkpoint_callback=ckpt_callback,
         )
 
+        bicubic_rgb = _bicubic_upscale(source_rgb, tw, th)
         case_dir = out_dir / "cases" / case_id
         case_dir.mkdir(parents=True, exist_ok=True)
         cand_path = case_dir / "candidate_4x.png"
         bic_path = case_dir / "bicubic_4x.png"
-        Image.fromarray(result.image).save(cand_path, format="PNG")
-        Image.fromarray(bicubic_rgb).save(bic_path, format="PNG")
+        _write_rgb_png_file(result.image, cand_path)
+        _write_rgb_png_file(bicubic_rgb, bic_path)
 
         detail_metrics = suite.evaluate_4x_detail(
             source_rgb,

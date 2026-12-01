@@ -1,6 +1,21 @@
 # Current progress and evidence checkpoint
 
-> **Bounded F2/F3 texture-metrics memory & `MEL-66` Linear sync (2026-12-01, rebased on `4cab7b5`):**
+> **Audition streaming full-frame PNGs, deferred `bicubic_rgb` & PR #159/#160 landing (2026-12-01, base `e8e4308`):**
+> Fixed Codacy (`_render_case_crops` helper) and merged PR #159 (`e86641c`, streaming
+> zoomed crops + bounded HTML inline report size), rebased and merged PR #160 (`e8e4308`,
+> bounded `F2`/`F3` strip/memmap `texture_metrics`), and verified Linear `MEL-66` (`F13`)
+> remains `In Progress`. On `work/resume-20261201`, added `_write_rgb_png_file`
+> (`write_rgb_png` row streaming without full-frame Pillow copies) and deferred
+> `bicubic_rgb` until after `RestorationRunner.run()` in `fidelis/studio/audition.py`
+> (`tests/test_model_audition.py`). Full suite: **`698/698`** unittest (`253.429 s`),
+> **`149/149`** pytest (`86.34 s`), `smoke-test.sh`, `test-web-ui.sh`,
+> `test-audition-report.sh`, `test-batch-audition.sh`, `test-release-pipeline.sh`,
+> `node --check fidelis/studio/editor.js`, `git diff --check`; `23.04 MP` end-to-end
+> audition probe (`~775.8 MiB` max RSS, `0` swaps, CRC-verified PNGs, `8,053` B HTML).
+> `E2..E4` external gates remain open.
+> [Checkpoint](checkpoints/2026-12-01-audition-streaming-png-and-pr159-160.md).
+
+> **Bounded F2/F3 texture-metrics memory & `MEL-66` Linear sync (2026-12-01, merged PR #160 `e8e4308`):**
 > Bounded `fidelis/eval/texture_metrics.py`, `detail_metrics.py`, and `material_metrics.py`
 > with strip-based `uint8`/float finiteness checks (`_all_finite`), 256-row padded
 > OpenCV Sobel/GaussianBlur/dilate/erode strips, sequential `y_bic`/`y_cand` lifetimes,

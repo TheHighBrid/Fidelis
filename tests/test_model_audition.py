@@ -673,6 +673,58 @@ class ModelAuditionTests(unittest.TestCase):
             self.assertIn("crops/c1/large_bic.png", html_text)
             self.assertIn("crops/c1/small_cand.png", html_text)
 
+    def test_audition_streams_full_frame_pngs_and_defers_bicubic_reference(self) -> None:
+        from fidelis.studio import audition as audition_mod
+        from fidelis.studio.png import inspect_cached_generated_png
+
+        src, _ = _make_source_and_candidate(16, 16)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_path = root / "src.png"
+            Image.fromarray(src).save(src_path, format="PNG")
+            runner = create_restoration_runner("bicubic")
+            call_order: list[str] = []
+            orig_bicubic = audition_mod._bicubic_upscale
+            orig_run = runner.run
+
+            def _tracked_bicubic(source_rgb: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+                call_order.append("bicubic")
+                return orig_bicubic(source_rgb, target_w, target_h)
+
+            def _tracked_run(*args, **kwargs):
+                call_order.append("runner")
+                return orig_run(*args, **kwargs)
+
+            with (
+                patch.object(audition_mod, "_bicubic_upscale", side_effect=_tracked_bicubic),
+                patch.object(runner, "run", side_effect=_tracked_run),
+            ):
+                report = run_model_vs_bicubic_audition(
+                    cases=[
+                        {
+                            "id": "streamed_case",
+                            "source_path": str(src_path),
+                            "split": "calibration",
+                            "rois": [{"id": "f", "kind": "fabric", "policy": "texture_allowed", "rect": [2, 2, 10, 10]}],
+                        }
+                    ],
+                    runner=runner,
+                    output_dir=root / "out",
+                    generate_html=False,
+                )
+
+            self.assertEqual(call_order, ["runner", "bicubic"])
+            case = report["cases"][0]
+            for key in ("candidate_path", "bicubic_path"):
+                meta = inspect_cached_generated_png(
+                    case[key],
+                    expected_size=(64, 64),
+                    expected_mode="RGB",
+                    verify_crc=True,
+                )
+                self.assertEqual(meta["dimensions"], [64, 64])
+                self.assertTrue(meta["iend_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()
