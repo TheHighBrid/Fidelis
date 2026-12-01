@@ -9,6 +9,7 @@ import numpy as np
 from fidelis.eval.material_metrics import measure_fabric_hardware_faithfulness
 from fidelis.eval.roi_normalization import normalize_rois_to_target as _normalize_rois_to_target
 from fidelis.eval.texture_metrics import (
+    _all_finite,
     measure_interior_texture_retention,
     measure_oversharpening_restraint,
 )
@@ -47,9 +48,9 @@ def _validate_scale_inputs(candidate_bgr, bicubic_bgr, master_bgr):
         return _unavailable("empty_image_dimensions")
 
     if (
-        not np.all(np.isfinite(candidate_bgr))
-        or not np.all(np.isfinite(bicubic_bgr))
-        or (master_bgr is not None and not np.all(np.isfinite(master_bgr)))
+        not _all_finite(candidate_bgr)
+        or not _all_finite(bicubic_bgr)
+        or (master_bgr is not None and not _all_finite(master_bgr))
     ):
         return _unavailable("nonfinite_input")
 
