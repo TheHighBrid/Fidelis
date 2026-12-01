@@ -8,6 +8,8 @@ import importlib.util
 from pathlib import Path
 import unittest
 
+from unittest import mock
+
 import numpy as np
 
 # Import the NumPy-only tiler without initializing optional cv2/onnx packages.
@@ -110,6 +112,27 @@ class TilerFidelityTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "non-finite"):
             tiler.process(source, bad_tile)
+
+    def test_memmap_tiler_matches_in_memory_bit_for_bit(self):
+        rng = np.random.default_rng(42)
+        for source, weight_type in (
+            (rng.integers(0, 256, size=(11, 13, 3), dtype=np.uint8), "cosine"),
+            (rng.integers(0, 256, size=(9, 10), dtype=np.uint8), "gaussian"),
+            (rng.random((7, 11, 3), dtype=np.float32), "cosine"),
+        ):
+            with self.subTest(shape=source.shape, dtype=source.dtype, weight_type=weight_type):
+                tiler = MultiDiffusionTiler(
+                    tile_size=8, overlap=4, scale=2, weight_type=weight_type
+                )
+                tile_fn = lambda tile: repeat_upscale(tile, scale=2)
+                expected = tiler.process(source, tile_fn)
+                with (
+                    mock.patch.object(tiler_module, "_MEMMAP_PIXEL_THRESHOLD", 1),
+                    mock.patch.object(tiler_module, "_NORMALIZE_STRIP_ROWS", 5),
+                ):
+                    actual = tiler.process(source, tile_fn)
+                np.testing.assert_array_equal(actual, expected)
+                self.assertEqual(actual.dtype, expected.dtype)
 
 
 if __name__ == "__main__":

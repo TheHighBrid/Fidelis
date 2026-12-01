@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -251,6 +252,40 @@ class HybridTextureBackendTests(unittest.TestCase):
             )
             self.assertEqual(out.shape, (32, 32, 3))
             self.assertEqual(meta["model"], "RealSR-DF2K")
+
+    def test_detail_blend_weight_strip_blend_matches_full_array_across_strip_boundaries(self) -> None:
+        from fidelis.studio import hybrid_texture
+
+        rng = np.random.default_rng(7)
+        src = rng.integers(0, 256, size=(9, 7, 3), dtype=np.uint8)
+        base_4x = rng.integers(0, 256, size=(36, 28, 3), dtype=np.uint8)
+        cand_4x = rng.integers(0, 256, size=(36, 28, 3), dtype=np.uint8)
+
+        def _varied_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            out_path = Path(cmd[cmd.index("-o") + 1])
+            Image.fromarray(cand_4x).save(out_path)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine, model_dir = _make_fake_realesr_env(Path(tmp))
+            realesr = RealESRGANNCNNBackend(
+                engine_path=engine,
+                model_dir=model_dir,
+                verify_hashes=False,
+                detail_blend_weight=0.35,
+                command_runner=_varied_runner,
+            )
+            with mock.patch.object(hybrid_texture, "_DETAIL_BLEND_STRIP_ROWS", 11):
+                out, meta = realesr.restore(
+                    src, base_4x=base_4x, scale=4, target_shape=(36, 28, 3)
+                )
+        expected = np.clip(
+            np.rint(np.float32(0.35) * cand_4x.astype(np.float32) + np.float32(0.65) * base_4x.astype(np.float32)),
+            0,
+            255,
+        ).astype(np.uint8)
+        np.testing.assert_array_equal(out, expected)
+        self.assertEqual(meta["detail_blend_weight"], 0.35)
 
 
 if __name__ == "__main__":

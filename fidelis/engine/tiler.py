@@ -6,8 +6,33 @@ enabling seamless upscaling up to 32,000x32,000 px without boundary seams.
 """
 
 from collections.abc import Callable
+from contextlib import contextmanager
+from pathlib import Path
+import tempfile
 
 import numpy as np
+
+_MEMMAP_PIXEL_THRESHOLD = 16_000_000
+_NORMALIZE_STRIP_ROWS = 256
+
+
+@contextmanager
+def _mapped_rows(path: Path, dtype: np.dtype, shape: tuple[int, ...], start: int, stop: int, *, mode: str = "r+"):
+    """Map only a row slice of a flat C-order backing file, then close its mapping."""
+    row_elems = 1
+    for dim in shape[1:]:
+        row_elems *= dim
+    rows = np.memmap(
+        path,
+        dtype=dtype,
+        mode=mode,
+        offset=start * row_elems * dtype.itemsize,
+        shape=(stop - start, *shape[1:]),
+    )
+    try:
+        yield rows
+    finally:
+        rows._mmap.close()
 
 
 def pad_to_multiple(dim: int, multiple: int = 8) -> int:
@@ -143,17 +168,96 @@ class MultiDiffusionTiler:
         in_overlap = min(self.overlap // self.scale, in_tile_size - 1)
 
         tiles = self.compute_tile_grid_custom(in_h, in_w, in_tile_size, in_overlap)
+        use_memmap = (out_h * out_w) > _MEMMAP_PIXEL_THRESHOLD
+        canvas_shape = (out_h, out_w, channels)
+        weights_shape = (out_h, out_w, 1)
+
+        if not use_memmap:
+            global_canvas = np.zeros(canvas_shape, dtype=np.float32)
+            global_weights = np.zeros(weights_shape, dtype=np.float32)
+            self._accumulate_all_tiles(
+                image,
+                tiles,
+                in_h=in_h,
+                in_w=in_w,
+                in_overlap=in_overlap,
+                channels=channels,
+                tile_fn=tile_fn,
+                progress_callback=progress_callback,
+                add_fn=lambda oy1, oy2, ox1, ox2, weighted_tile, w_mat: (
+                    global_canvas[oy1:oy2, ox1:ox2].__iadd__(weighted_tile),
+                    global_weights[oy1:oy2, ox1:ox2].__iadd__(w_mat),
+                ),
+            )
+            output = self._normalize_output(
+                canvas_shape=canvas_shape,
+                out_dtype=image.dtype,
+                read_strip=lambda y0, y1: (global_canvas[y0:y1], global_weights[y0:y1]),
+            )
+        else:
+            f32 = np.dtype(np.float32)
+            with tempfile.TemporaryDirectory(prefix="fidelis-tiler-") as tmpdir:
+                canvas_path = Path(tmpdir) / "canvas.dat"
+                weights_path = Path(tmpdir) / "weights.dat"
+                with canvas_path.open("wb") as handle:
+                    handle.truncate(out_h * out_w * channels * f32.itemsize)
+                with weights_path.open("wb") as handle:
+                    handle.truncate(out_h * out_w * f32.itemsize)
+
+                def _add_memmap(oy1: int, oy2: int, ox1: int, ox2: int, weighted_tile: np.ndarray, w_mat: np.ndarray) -> None:
+                    with (
+                        _mapped_rows(canvas_path, f32, canvas_shape, oy1, oy2, mode="r+") as c_rows,
+                        _mapped_rows(weights_path, f32, weights_shape, oy1, oy2, mode="r+") as w_rows,
+                    ):
+                        c_rows[:, ox1:ox2] += weighted_tile
+                        w_rows[:, ox1:ox2] += w_mat
+
+                self._accumulate_all_tiles(
+                    image,
+                    tiles,
+                    in_h=in_h,
+                    in_w=in_w,
+                    in_overlap=in_overlap,
+                    channels=channels,
+                    tile_fn=tile_fn,
+                    progress_callback=progress_callback,
+                    add_fn=_add_memmap,
+                )
+
+                def _read_memmap_strip(y0: int, y1: int) -> tuple[np.ndarray, np.ndarray]:
+                    with (
+                        _mapped_rows(canvas_path, f32, canvas_shape, y0, y1, mode="r") as c_rows,
+                        _mapped_rows(weights_path, f32, weights_shape, y0, y1, mode="r") as w_rows,
+                    ):
+                        return np.array(c_rows, copy=True), np.array(w_rows, copy=True)
+
+                output = self._normalize_output(
+                    canvas_shape=canvas_shape,
+                    out_dtype=image.dtype,
+                    read_strip=_read_memmap_strip,
+                )
+
+        if channels == 1 and output.ndim == 3 and output.shape[2] == 1:
+            output = output.squeeze(axis=2)
+
+        return output
+
+    def _accumulate_all_tiles(
+        self,
+        image: np.ndarray,
+        tiles: list[tuple[int, int, int, int]],
+        *,
+        in_h: int,
+        in_w: int,
+        in_overlap: int,
+        channels: int,
+        tile_fn: Callable[[np.ndarray], np.ndarray],
+        progress_callback: Callable[[float], None] | None,
+        add_fn: Callable[[int, int, int, int, np.ndarray, np.ndarray], object],
+    ) -> None:
         total_tiles = len(tiles)
-
-        # Global accumulators for least-squares weighted fusion
-        global_canvas = np.zeros((out_h, out_w, channels), dtype=np.float32)
-        global_weights = np.zeros((out_h, out_w, 1), dtype=np.float32)
-
         for idx, (iy1, iy2, ix1, ix2) in enumerate(tiles):
-            # Extract input tile F_i(I)
             tile_in = image[iy1:iy2, ix1:ix2]
-
-            # Upscale tile via model denoiser / restorer Phi
             tile_out = np.asarray(tile_fn(tile_in))
             if tile_out.ndim == 2:
                 tile_out = tile_out[..., np.newaxis]
@@ -190,32 +294,36 @@ class MultiDiffusionTiler:
                 )
             w_mat = w_mat[..., np.newaxis]
 
-            # Output coordinates
             oy1 = iy1 * self.scale
             oy2 = oy1 + th
             ox1 = ix1 * self.scale
             ox2 = ox1 + tw
-
-            # Closed-form accumulation:
-            # global_canvas += W_i * Phi(F_i)
-            # global_weights += W_i
-            global_canvas[oy1:oy2, ox1:ox2] += tile_out * w_mat
-            global_weights[oy1:oy2, ox1:ox2] += w_mat
+            add_fn(oy1, oy2, ox1, ox2, tile_out * w_mat, w_mat)
 
             if progress_callback:
                 progress_callback((idx + 1) / total_tiles)
 
-        # Normalize by cumulative weights: Z = sum(W_i * Phi) / sum(W_i)
-        if np.any(global_weights <= 0):
-            raise RuntimeError("Tiling left uncovered output pixels")
-        output = global_canvas / global_weights
-
-        if image.dtype == np.uint8:
-            output = np.clip(output + 0.5, 0, 255).astype(np.uint8)
-
-        if channels == 1 and output.ndim == 3 and output.shape[2] == 1:
-            output = output.squeeze(axis=2)
-
+    @staticmethod
+    def _normalize_output(
+        *,
+        canvas_shape: tuple[int, int, int],
+        out_dtype: np.dtype,
+        read_strip: Callable[[int, int], tuple[np.ndarray, np.ndarray]],
+    ) -> np.ndarray:
+        out_h = canvas_shape[0]
+        is_uint8 = out_dtype == np.uint8
+        output = np.empty(canvas_shape, dtype=np.uint8 if is_uint8 else np.float32)
+        half = np.float32(0.5)
+        for y0 in range(0, out_h, _NORMALIZE_STRIP_ROWS):
+            y1 = min(out_h, y0 + _NORMALIZE_STRIP_ROWS)
+            c_strip, w_strip = read_strip(y0, y1)
+            if np.any(w_strip <= 0):
+                raise RuntimeError("Tiling left uncovered output pixels")
+            norm = c_strip / w_strip
+            if is_uint8:
+                output[y0:y1] = np.clip(norm + half, 0, 255).astype(np.uint8)
+            else:
+                output[y0:y1] = norm
         return output
 
     @staticmethod

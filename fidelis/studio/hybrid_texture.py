@@ -20,6 +20,7 @@ from fidelis.studio.comfy import BackendUnavailable, ComfyTextureBackend
 MODEL_NAME = "RealeSR-general-v3"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = REPO_ROOT / "config" / "photo-candidates.tsv"
+_DETAIL_BLEND_STRIP_ROWS = 256
 
 
 def _sha256_file(path: Path) -> str:
@@ -271,18 +272,27 @@ class RealESRGANNCNNBackend:
             )
         out = raw_out
         if self.detail_blend_weight < 1.0:
-            base_arr = np.asarray(base_4x, dtype=np.float32)
+            base_arr = np.asarray(base_4x)
             if base_arr.shape != out.shape:
                 raise DimensionMismatchError(
                     f"Precision base shape {base_arr.shape} does not match {out.shape}; "
                     "silent resizing is forbidden"
                 )
-            w_det = self.detail_blend_weight
-            out = np.clip(
-                np.rint(w_det * out.astype(np.float32) + (1.0 - w_det) * base_arr),
-                0,
-                255,
-            ).astype(np.uint8)
+            w_det = np.float32(self.detail_blend_weight)
+            w_base = np.float32(1.0 - self.detail_blend_weight)
+            # Blend in bounded row strips so large multi-hundred-megapixel passes
+            # avoid full-frame float32 allocations.
+            target = out if out.flags.writeable else np.empty(out.shape, dtype=np.uint8)
+            for y0 in range(0, target_h, _DETAIL_BLEND_STRIP_ROWS):
+                y1 = min(target_h, y0 + _DETAIL_BLEND_STRIP_ROWS)
+                det_strip = out[y0:y1].astype(np.float32)
+                base_strip = np.asarray(base_arr[y0:y1], dtype=np.float32)
+                target[y0:y1] = np.clip(
+                    np.rint(w_det * det_strip + w_base * base_strip),
+                    0,
+                    255,
+                ).astype(np.uint8)
+            out = target
         return out, {
             "backend": self.backend_name,
             "model": self.model_id,
