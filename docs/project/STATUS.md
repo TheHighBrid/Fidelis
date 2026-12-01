@@ -1,6 +1,19 @@
 # Current progress and evidence checkpoint
 
-> **Audition streaming full-frame PNGs, deferred `bicubic_rgb` & PR #159/#160 landing (2026-12-01, base `e8e4308`):**
+> **Audition HTML crop-link encoding fix & `main` (`4aa8881`, PR #161) reconciliation (2026-12-01):**
+> Reconciled `docs/project/STATUS.md`, `docs/project/HANDOFF.md`, and `docs/project/backlog.json`
+> to `origin/main` (`4aa8881`, including PR #158 `4cab7b5`, PR #159 `e86641c`,
+> PR #160 `e8e4308`, and PR #161 `4aa8881`), and fixed the unresolved Codex P2 finding from PR #159 in
+> `fidelis/studio/audition.py` (`_format_crop_href` now percent-encodes relative
+> POSIX crop links via `urllib.parse.quote(..., safe="/")` so `#`, `?`, `%`, and
+> spaces resolve cleanly alongside `Path.as_uri()`). Added regression coverage in
+> `tests/test_model_audition.py` (`test_render_audition_html_percent_encodes_crop_hrefs`).
+> External `E2..E4` gates remain open (`127.0.0.1:8188` ComfyUI unreachable,
+> `mel_032` + `14/60` corpus slots missing, `12` cross-split conflicts,
+> paid Clarity/Krea comparators deferred under `$0` policy, no physical Android/iOS
+> touch hardware, 30-case blind dual-reviewer ballots & owner release signoff open).
+
+> **Audition streaming full-frame PNGs, deferred `bicubic_rgb` & PR #159/#160 landing (2026-12-01, merged PR #161 `4aa8881`):**
 > Fixed Codacy (`_render_case_crops` helper) and merged PR #159 (`e86641c`, streaming
 > zoomed crops + bounded HTML inline report size), rebased and merged PR #160 (`e8e4308`,
 > bounded `F2`/`F3` strip/memmap `texture_metrics`), and verified Linear `MEL-66` (`F13`)

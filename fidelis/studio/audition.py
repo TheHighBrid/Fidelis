@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 from PIL import Image
@@ -233,7 +234,7 @@ def _format_crop_href(path: Path, report_dir: Path) -> str:
     resolved_path = path.resolve()
     resolved_dir = report_dir.resolve()
     if resolved_path.is_relative_to(resolved_dir):
-        return resolved_path.relative_to(resolved_dir).as_posix()
+        return quote(resolved_path.relative_to(resolved_dir).as_posix(), safe="/")
     return resolved_path.as_uri()
 
 
