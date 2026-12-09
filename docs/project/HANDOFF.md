@@ -1,5 +1,21 @@
 # Fresh-context handoff
 
+## Zero-copy RGB single-case audition & sequential F3 luminance lifetimes · 2026-12-08
+
+On `work/f13-rgb-audition-charmeuse` (based on `origin/main` `9fadda8` / PR `#170`),
+[checkpoint](checkpoints/2026-12-08-rgb-audition-and-f3-lifetime.md) passes
+`input_color_order="rgb"` without `[:, :, ::-1]` copies in `_run_single_case_audition`
+(`fidelis/studio/audition.py`, carried forward from closed PR `#169`) and sequences
+`y_bic` / `y_cand` lifetimes in `measure_oversharpening_restraint`
+(`fidelis/eval/texture_metrics.py`) so at most two `_float32_plane` buffers coexist during
+`hp` / FFT stages (`712/712` unittest, `149/149` pytest, all 7 shell suites, Node/diff
+checks; `100 MP` F2+F3 peak memory footprint `221.7 MiB`, `-85.3%` vs `7aa8d0c`, `0` swaps;
+`23.04 MP` single-case audition `1,005.9 MiB`, `0` swaps). `MEL-66` (`F13`) remains
+`In Progress`; external `E2..E4` gates stay unchanged (`#134` split/slot reconciliation,
+`mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial
+license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch
+QA, `F13` 30-case blind ballots, `F16` dual-owner release signoff).
+
 ## Bounded `texture_metrics` bool planes, streaming percentiles & large-ROI `material_metrics` · 2026-12-08
 
 On `work/f13-bounded-texture-bools-20261208` (based on `origin/main` `1eb2e23` / PR `#168`),

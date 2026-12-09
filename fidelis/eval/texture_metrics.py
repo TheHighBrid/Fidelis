@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -689,14 +689,17 @@ def measure_oversharpening_restraint(
         return _contour_unavailable("nonfinite_input")
 
     bands = {"mid": (0.06, 0.25, True), "nyq": (0.25, 0.50, False)}
-    with _bool_plane((h, w)) as contour_band:
+    with _bool_plane((h, w)) as contour_band, ExitStack() as stack:
+        y_bic = stack.enter_context(_float32_plane((h, w)))
+        _fill_bt709_luminance(bicubic_rgb, y_bic)
+        contour_count = _populate_contour_band(y_bic, contour_band, rois)
+        _, baseline = _highpass_statistics(y_bic, contour_band, bands)
         with _float32_plane((h, w)) as y_cand:
             _fill_bt709_luminance(candidate_rgb, y_cand)
-            with _float32_plane((h, w)) as y_bic:
-                _fill_bt709_luminance(bicubic_rgb, y_bic)
-                contour_count = _populate_contour_band(y_bic, contour_band, rois)
-                _, baseline = _highpass_statistics(y_bic, contour_band, bands)
-                overshoot_mean, overshoot_p95, overshoot_frac = _contour_excursion(y_cand, y_bic, contour_band)
+            overshoot_mean, overshoot_p95, overshoot_frac = _contour_excursion(y_cand, y_bic, contour_band)
+            # Release y_bic before _highpass_statistics(y_cand) allocates hp + FFT scratch.
+            del y_bic
+            stack.close()
             _, candidate = _highpass_statistics(y_cand, contour_band, bands)
 
     ratio_c, nyquist_gain = _contour_frequency_ratios(candidate, baseline)

@@ -278,6 +278,45 @@ class DetailMetricsTests(unittest.TestCase):
         for actual_val, expected_val in zip(got, expected):
             self.assertAlmostEqual(actual_val, expected_val, places=5)
 
+        flat = np.full((64, 64, 3), 128, dtype=np.uint8)
+        self.assertEqual(
+            measure_oversharpening_restraint(flat, flat),
+            {
+                "contour_overshoot_mean": 0.0,
+                "contour_overshoot_p95": 0.0,
+                "contour_overshoot_frac": 0.0,
+                "contour_nyquist_to_midband_ratio": 0.0,
+                "contour_nyquist_gain_vs_bicubic": 1.0,
+                "contour_pixel_count": 4096,
+                "passed": True,
+                "reason": None,
+            },
+        )
+
+        # Verify F3 releases y_bic before allocating hp/FFT for y_cand (max 2 float32 planes concurrently).
+        active_planes = 0
+        max_active_planes = 0
+        orig_float32_plane = texture_metrics._float32_plane
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _counting_float32_plane(shape):
+            nonlocal active_planes, max_active_planes
+            with orig_float32_plane(shape) as plane:
+                active_planes += 1
+                max_active_planes = max(max_active_planes, active_planes)
+                try:
+                    yield plane
+                finally:
+                    active_planes -= 1
+
+        with patch.object(texture_metrics, "_float32_plane", side_effect=_counting_float32_plane):
+            counted = measure_oversharpening_restraint(cand, bic, rois=rois)
+        self.assertEqual(counted, ref_full["oversharpening_restraint"])
+        self.assertEqual(active_planes, 0)
+        self.assertLessEqual(max_active_planes, 2)
+
     def test_nonfinite_float_input_fails_closed_via_strip_check(self) -> None:
         from unittest.mock import patch
 

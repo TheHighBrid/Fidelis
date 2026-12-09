@@ -825,6 +825,40 @@ class ModelAuditionTests(unittest.TestCase):
             self.assertFalse(report["cases"][0]["detail_metrics"]["oversharpen_restraint_passed"])
             self.assertFalse(report["cases"][0]["outcome"]["passed"])
 
+    def test_single_case_audition_passes_rgb_without_bgr_reversal(self) -> None:
+        from fidelis.eval.pipeline_metrics import measure_pipeline_metrics
+
+        src = np.zeros((16, 16, 3), dtype=np.uint8)
+        src[:, :, 0] = 200
+        src[:, :, 2] = 40
+        cand = np.full((64, 64, 3), 120, dtype=np.uint8)
+        cand[:, :, 0] = 210
+        cand[:, :, 2] = 30
+        captured: dict[str, Any] = {}
+
+        def _spy_pipeline_metrics(source_bgr, output_bgr, **kwargs):
+            captured["source"] = source_bgr
+            captured["output"] = output_bgr
+            captured["bicubic"] = kwargs.get("bicubic_bgr")
+            captured["input_color_order"] = kwargs.get("input_color_order")
+            return measure_pipeline_metrics(source_bgr, output_bgr, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("fidelis.eval.pipeline_metrics.measure_pipeline_metrics", side_effect=_spy_pipeline_metrics):
+                run_model_vs_bicubic_audition(
+                    source_rgb=src,
+                    candidate_4x_rgb=cand,
+                    rois=[{"id": "fab", "kind": "fabric", "policy": "texture_allowed", "rect": [0, 0, 64, 64]}],
+                    output_dir=Path(tmp) / "out",
+                    case_id="rgb_nocopy",
+                    generate_html=False,
+                )
+        self.assertEqual(captured["input_color_order"], "rgb")
+        self.assertTrue(np.array_equal(captured["source"], src))
+        self.assertGreater(captured["source"].strides[2], 0)
+        self.assertGreater(captured["output"].strides[2], 0)
+        self.assertGreater(captured["bicubic"].strides[2], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
