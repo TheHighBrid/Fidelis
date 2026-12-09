@@ -1,5 +1,22 @@
 # Fresh-context handoff
 
+## Bounded `texture_metrics` bool planes, streaming percentiles & large-ROI `material_metrics` · 2026-12-08
+
+On `work/f13-bounded-texture-bools-20261208` (based on `origin/main` `1eb2e23` / PR `#168`),
+[checkpoint](checkpoints/2026-12-08-bounded-texture-bools-percentiles.md) records `_bool_plane`
+memmap backing above `16_000_000` px, strip-wise pool/ROI mask evaluation (removing full-frame
+`pool_mask`, `roi_mask`, and `contour_core` allocations), and `_bounded_strip_percentiles`
+(`_MAX_PERCENTILE_SAMPLES = 1_000_000` histogram narrowing + plateau resolution) in
+`fidelis/eval/texture_metrics.py`, plus `_float32_plane` / `_fill_zero_mean` bounding for
+large fabric ROIs in `fidelis/eval/material_metrics.py` (`711/711` unittest, `149/149`
+pytest, all 7 shell suites, Node/diff checks; `23.04 MP` `measure_scale_matched_metrics(...)`
+peak memory footprint reduced from `732.0 MiB` on `7aa8d0c`/`1eb2e23` to `548.1 MiB`,
+`-25.1%`, `0` swaps). `MEL-66` (`F13`) remains `In Progress`; external `E2..E4` gates stay
+unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots,
+`F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid
+Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind
+ballots, `F16` dual-owner release signoff).
+
 ## Memmap-backed `RestorationRunner`, `MultiDiffusionTiler`, `compose_regions` & `audition.py` · 2026-12-08
 
 On `work/f13-memmap-runner-audition` (based on `origin/main` `7aa8d0c` / PR `#167`),

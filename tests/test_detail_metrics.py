@@ -203,6 +203,81 @@ class DetailMetricsTests(unittest.TestCase):
             self.assertEqual(measure_oversharpening_restraint(cand_rgb, bic_rgb), expected_f3_full)
             self.assertEqual(measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=rois), expected_f3_roi)
 
+    def test_bounded_bool_plane_and_plateau_percentile_parity(self) -> None:
+        from unittest.mock import patch
+
+        from fidelis.eval import material_metrics, texture_metrics
+
+        rng = np.random.default_rng(77)
+        bic = np.full((96, 112, 3), 120, dtype=np.uint8)
+        bic[16:48, 20:90] = rng.integers(80, 170, (32, 70, 3), dtype=np.uint8)
+        cand = bic.copy()
+        cand[16:48, 20:90] = np.clip(bic[16:48, 20:90].astype(np.int16) + 18, 0, 255).astype(np.uint8)
+        rois = [
+            {"id": "fab", "kind": "fabric", "policy": "texture_allowed", "rect": [8, 8, 96, 80]},
+            {"id": "lock", "kind": "seam", "policy": "preserve", "rect": [40, 40, 20, 20]},
+        ]
+
+        ref_full = measure_scale_matched_metrics(cand, bic, rois=rois, roi_space="target", input_color_order="rgb")
+        with texture_metrics._bool_plane((96, 112)) as mem_default:
+            self.assertIsInstance(mem_default, np.ndarray)
+            self.assertNotIsInstance(mem_default, np.memmap)
+        with patch.object(texture_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024):
+            with texture_metrics._bool_plane((96, 112)) as mem_mapped:
+                self.assertIsInstance(mem_mapped, np.memmap)
+                self.assertEqual(mem_mapped.dtype, np.dtype(bool))
+
+        with (
+            patch.object(texture_metrics, "_STRIP_ROWS", 17),
+            patch.object(texture_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+            patch.object(texture_metrics, "_SPECTRAL_MEMORY_THRESHOLD", 1024),
+            patch.object(texture_metrics, "_MAX_PERCENTILE_SAMPLES", 64),
+            patch.object(material_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+            patch.object(material_metrics, "_ORIENTATION_STRIP_ROWS", 17),
+        ):
+            bounded_full = measure_scale_matched_metrics(
+                cand, bic, rois=rois, roi_space="target", input_color_order="rgb"
+            )
+
+        self.assertEqual(bounded_full["interior_texture_passed"], ref_full["interior_texture_passed"])
+        self.assertEqual(bounded_full["oversharpen_restraint_passed"], ref_full["oversharpen_restraint_passed"])
+        self.assertEqual(bounded_full["fabric_weave_passed"], ref_full["fabric_weave_passed"])
+        self.assertEqual(bounded_full["hardware_seam_passed"], ref_full["hardware_seam_passed"])
+        self.assertEqual(
+            bounded_full["interior_texture"]["interior_pixel_count"],
+            ref_full["interior_texture"]["interior_pixel_count"],
+        )
+        self.assertEqual(
+            bounded_full["oversharpening_restraint"]["contour_pixel_count"],
+            ref_full["oversharpening_restraint"]["contour_pixel_count"],
+        )
+        for key in (
+            "contour_overshoot_mean",
+            "contour_overshoot_p95",
+            "contour_overshoot_frac",
+            "contour_nyquist_gain_vs_bicubic",
+        ):
+            self.assertAlmostEqual(
+                bounded_full["oversharpening_restraint"][key],
+                ref_full["oversharpening_restraint"][key],
+                places=5,
+            )
+
+        # Verify plateau fallback matches np.percentile directly when window overflows max_samples.
+        plateau = np.concatenate([
+            np.zeros(400, dtype=np.float32),
+            np.full(300, 12.5, dtype=np.float32),
+            np.linspace(13.0, 20.0, 100, dtype=np.float32),
+        ])
+        got = texture_metrics._bounded_strip_percentiles(
+            lambda: (plateau[i:i + 111] for i in range(0, plateau.size, 111)),
+            (25.0, 80.0, 95.0),
+            max_samples=32,
+        )
+        expected = [float(v) for v in np.percentile(plateau, (25.0, 80.0, 95.0))]
+        for actual_val, expected_val in zip(got, expected):
+            self.assertAlmostEqual(actual_val, expected_val, places=5)
+
     def test_nonfinite_float_input_fails_closed_via_strip_check(self) -> None:
         from unittest.mock import patch
 
