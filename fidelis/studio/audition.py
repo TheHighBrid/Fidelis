@@ -512,10 +512,15 @@ def _run_single_case_audition(
         apply_texture_guard=apply_texture_guard,
         case_id=case_id,
         include_drift_guard_mask=False,
+        keep_base_4x=True,
     )
     result.raw_candidate = None
 
-    bicubic_rgb = _bicubic_upscale(src, tw, th)
+    bicubic_rgb = (
+        result.base_4x
+        if result.base_4x is not None
+        else _bicubic_upscale(src, tw, th)
+    )
     src_path = case_dir / "source_1x.png"
     cand_path = case_dir / "candidate_4x.png"
     bic_path = case_dir / "bicubic_4x.png"
@@ -573,6 +578,8 @@ def _run_single_case_audition(
         case_id=case_id,
         roi_space="target",
     )
+    result.base_4x = None
+    del bicubic_rgb
 
     drift_summary = (
         {k: v for k, v in result.drift_report.items() if k != "drift_guard_mask"}
@@ -826,9 +833,14 @@ def run_model_vs_bicubic_audition(
             case_id=case_id,
             raw_checkpoint_callback=ckpt_callback,
             include_drift_guard_mask=False,
+            keep_base_4x=True,
         )
 
-        bicubic_rgb = _bicubic_upscale(source_rgb, tw, th)
+        bicubic_rgb = (
+            result.base_4x
+            if result.base_4x is not None
+            else _bicubic_upscale(source_rgb, tw, th)
+        )
         raw_os = (
             _measure_raw_oversharpening(result.raw_candidate, bicubic_rgb, target_rois)
             if result.raw_candidate is not None
@@ -873,6 +885,7 @@ def run_model_vs_bicubic_audition(
             case_id=case_id,
             roi_space="target",
         )
+        result.base_4x = None
         del bicubic_rgb
 
         split = str(raw_case.get("split", blind_split))

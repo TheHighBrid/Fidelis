@@ -201,10 +201,21 @@ def _write_npy_atomic(path: Path, array: np.ndarray) -> dict[str, Any]:
         raise CheckpointError("Checkpoint array must be HxWx3 uint8")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    arr = np.ascontiguousarray(array, dtype=np.uint8)
+    height = int(array.shape[0])
+    strip_rows = 256
     try:
         with tmp.open("wb") as handle:
-            np.save(handle, arr, allow_pickle=False)
+            np.lib.format.write_array_header_1_0(
+                handle,
+                {
+                    "descr": np.lib.format.dtype_to_descr(np.dtype(np.uint8)),
+                    "fortran_order": False,
+                    "shape": tuple(int(v) for v in array.shape),
+                },
+            )
+            for y0 in range(0, height, strip_rows):
+                strip = np.ascontiguousarray(array[y0 : min(height, y0 + strip_rows)], dtype=np.uint8)
+                handle.write(strip.tobytes())
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
@@ -215,8 +226,8 @@ def _write_npy_atomic(path: Path, array: np.ndarray) -> dict[str, Any]:
     return {
         "path": path.name,
         "sha256": sha256_file(path),
-        "pixel_sha256": compute_rgb_pixel_sha256(arr),
-        "shape": [int(v) for v in arr.shape],
+        "pixel_sha256": compute_rgb_pixel_sha256(array),
+        "shape": [int(v) for v in array.shape],
         "dtype": "uint8",
         "file_bytes": int(path.stat().st_size),
     }

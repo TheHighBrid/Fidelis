@@ -4,11 +4,36 @@ No inference or segmentation is implied. Callers supply explicit semantic masks.
 Fully protected pixels are restored *after* conversion, preserving exact base bytes.
 """
 import math
+import tempfile
 from dataclasses import dataclass
 
 import numpy as np
 
 _COMPOSE_STRIP_ROWS = 256
+_MEMMAP_PIXEL_THRESHOLD = 16_000_000
+
+
+def alloc_array_buffer(shape, dtype, *, memmap_threshold=None):
+    """Allocate a writable array, backed by an unlinked temp memmap above memmap_threshold."""
+    dt = np.dtype(dtype)
+    threshold = _MEMMAP_PIXEL_THRESHOLD if memmap_threshold is None else int(memmap_threshold)
+    if len(shape) >= 2 and int(shape[0]) * int(shape[1]) > threshold:
+        total_bytes = int(np.prod(shape, dtype=np.int64)) * dt.itemsize
+        with tempfile.TemporaryFile(prefix="fidelis-buf-") as handle:
+            handle.truncate(total_bytes)
+            return np.memmap(handle, dtype=dt, mode="r+", shape=shape)
+    return np.empty(shape, dtype=dt)
+
+
+def copy_array_strips(src, *, memmap_threshold=None, strip_rows=_COMPOSE_STRIP_ROWS):
+    """Copy an array strip-by-strip into a bounded buffer without a full-frame RAM peak."""
+    arr = np.asarray(src)
+    out = alloc_array_buffer(arr.shape, arr.dtype, memmap_threshold=memmap_threshold)
+    height = arr.shape[0]
+    for y0 in range(0, height, strip_rows):
+        y1 = min(height, y0 + strip_rows)
+        out[y0:y1] = arr[y0:y1]
+    return out
 
 
 @dataclass(frozen=True)
@@ -157,15 +182,28 @@ def _build_compose_spec(base, texture, blend, output_dtype):
     return spec, target_dtype
 
 
+def _resolve_compose_output(out, shape, target_dtype):
+    if out is None:
+        return alloc_array_buffer(shape, target_dtype)
+    if (
+        not isinstance(out, np.ndarray)
+        or out.shape != shape
+        or out.dtype != target_dtype
+        or not out.flags.writeable
+    ):
+        raise ValueError(f"out must be a writable {target_dtype} array of shape {shape}")
+    return out
+
+
 def compose_regions_streaming(base, texture, strip_masks_fn, *,
-                              blend=None, output_dtype=None, return_alpha=False):
+                              blend=None, output_dtype=None, return_alpha=False, out=None):
     """Compose aligned passes strip-by-strip using a per-strip mask callback."""
     base = np.asarray(base)
     texture = np.asarray(texture)
     spec, target_dtype = _build_compose_spec(base, texture, blend, output_dtype)
     height, width = base.shape[:2]
-    result = np.empty(base.shape, dtype=target_dtype)
-    alpha_out = np.empty((height, width), dtype=np.float32) if return_alpha else None
+    result = _resolve_compose_output(out, base.shape, target_dtype)
+    alpha_out = alloc_array_buffer((height, width), np.float32) if return_alpha else None
     for y0 in range(0, height, _COMPOSE_STRIP_ROWS):
         y1 = min(height, y0 + _COMPOSE_STRIP_ROWS)
         s_masks = strip_masks_fn(y0, y1, width)
@@ -193,7 +231,7 @@ def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
                     protected=None, confidence=None, edge_guard=None,
                     interior_texture=None,
                     blend=None, output_dtype=None, return_alpha=True,
-                    strip_masks_fn=None):
+                    strip_masks_fn=None, out=None):
     """Return (sRGB result at requested precision, float32 effective alpha or None).
 
     Masks are H x W floats in [0,1] on the exact base grid. Overlapping semantic
@@ -211,6 +249,7 @@ def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
             blend=blend,
             output_dtype=output_dtype,
             return_alpha=return_alpha,
+            out=out,
         )
     base = np.asarray(base)
     texture = np.asarray(texture)
@@ -226,8 +265,8 @@ def compose_regions(base, texture, *, skin=None, hair=None, fabric=None,
         "edge_guard": _validate_optional_mask(edge_guard, shape, "edge_guard"),
         "interior_texture": _validate_optional_mask(interior_texture, shape, "interior_texture"),
     }
-    result = np.empty(base.shape, dtype=target_dtype)
-    alpha_out = np.empty(shape, dtype=np.float32) if return_alpha else None
+    result = _resolve_compose_output(out, base.shape, target_dtype)
+    alpha_out = alloc_array_buffer(shape, np.float32) if return_alpha else None
     for y0 in range(0, height, _COMPOSE_STRIP_ROWS):
         y1 = min(height, y0 + _COMPOSE_STRIP_ROWS)
         s_alpha, s_prot = _strip_alpha(masks, y0, y1, width, spec.blend)
