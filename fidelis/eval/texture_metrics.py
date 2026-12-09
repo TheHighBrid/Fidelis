@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ _TEXTURE_ROI_KINDS = frozenset({"fabric", "crema", "skin", "hair"})
 _CONTOUR_ROI_KINDS = frozenset({"hardware", "seam", "logo", "text"})
 _SPECTRAL_MEMORY_THRESHOLD = 4_000_000
 _MEMMAP_PIXEL_THRESHOLD = 16_000_000
+_MAX_PERCENTILE_SAMPLES = 1_000_000
 _STRIP_ROWS = 256
 _SOBEL_MORPHO_PAD = 4
 _GAUSSIAN_PAD = 16
@@ -33,21 +34,36 @@ def _all_finite(arr: np.ndarray) -> bool:
 
 
 @contextmanager
-def _float32_plane(shape: tuple[int, int]) -> Iterator[np.ndarray]:
-    """Yield a temporary float32 plane, backed by memmap above _MEMMAP_PIXEL_THRESHOLD."""
+def _temp_plane(shape: tuple[int, int], dtype: Any) -> Iterator[np.ndarray]:
+    """Yield a temporary 2D plane, backed by memmap above _MEMMAP_PIXEL_THRESHOLD."""
     height, width = int(shape[0]), int(shape[1])
+    dt = np.dtype(dtype)
     if height * width <= _MEMMAP_PIXEL_THRESHOLD:
-        yield np.empty((height, width), dtype=np.float32)
+        yield np.empty((height, width), dtype=dt)
         return
     with tempfile.TemporaryDirectory(prefix="fidelis-tex-") as temp:
         path = Path(temp) / "plane.dat"
-        plane = np.memmap(path, dtype=np.float32, mode="w+", shape=(height, width))
+        plane = np.memmap(path, dtype=dt, mode="w+", shape=(height, width))
         try:
             yield plane
         finally:
             plane.flush()
             plane._mmap.close()
             del plane
+
+
+@contextmanager
+def _float32_plane(shape: tuple[int, int]) -> Iterator[np.ndarray]:
+    """Yield a temporary float32 plane, backed by memmap above _MEMMAP_PIXEL_THRESHOLD."""
+    with _temp_plane(shape, np.float32) as plane:
+        yield plane
+
+
+@contextmanager
+def _bool_plane(shape: tuple[int, int]) -> Iterator[np.ndarray]:
+    """Yield a temporary bool plane, backed by memmap above _MEMMAP_PIXEL_THRESHOLD."""
+    with _temp_plane(shape, bool) as plane:
+        yield plane
 
 
 def _fill_bt709_luminance(rgb: np.ndarray, out: np.ndarray) -> None:
@@ -156,55 +172,284 @@ def _highpass_statistics(y, mask, bands, *, variance=False):
         return var, _spectral_band_means(hp, bands)
 
 
-def _build_texture_pool_mask(shape: tuple[int, int], rois: Sequence[Mapping[str, Any]] | None) -> np.ndarray:
-    h, w = shape
-    norm_rois = _normalize_rois_to_target(rois, (h, w), roi_space="target")
-    texture_rois = [
-        r for r in norm_rois
+def _percentile_lerp_f32(v_lo: np.float32, v_hi: np.float32, idx: float) -> float:
+    lo = int(np.floor(idx))
+    t = np.float32(idx - lo)
+    diff = np.float32(v_hi - v_lo)
+    if t >= np.float32(0.5):
+        return float(np.float32(v_hi - diff * np.float32(1.0 - t)))
+    return float(np.float32(v_lo + diff * t))
+
+
+def _strip_window_hist(
+    strip_values_fn: Callable[[], Iterator[np.ndarray]],
+    lo_val: float,
+    hi_val: float,
+    bins: int,
+) -> tuple[np.ndarray, int, float, float, int]:
+    hist = np.zeros(bins, dtype=np.int64)
+    span = hi_val - lo_val
+    count_below = 0
+    win_count = 0
+    win_min = float("inf")
+    win_max = float("-inf")
+    for vals in strip_values_fn():
+        if vals.size == 0:
+            continue
+        count_below += int(np.count_nonzero(vals < lo_val))
+        in_win = vals[(vals >= lo_val) & (vals <= hi_val)]
+        if in_win.size:
+            win_count += int(in_win.size)
+            win_min = min(win_min, float(in_win.min()))
+            win_max = max(win_max, float(in_win.max()))
+            if span > 0.0:
+                scaled = np.clip(
+                    np.floor(((in_win - lo_val) / span) * (bins - 1)).astype(np.int64), 0, bins - 1
+                )
+                hist += np.bincount(scaled, minlength=bins)
+    return hist, count_below, win_min, win_max, win_count
+
+
+def _strip_pivot_stats(
+    strip_values_fn: Callable[[], Iterator[np.ndarray]], pivot: float
+) -> tuple[int, int, np.float32 | None, np.float32 | None]:
+    lt_count = eq_count = 0
+    max_lt: np.float32 | None = None
+    min_gt: np.float32 | None = None
+    for vals in strip_values_fn():
+        if vals.size == 0:
+            continue
+        lt_mask = vals < pivot
+        lt_n = int(np.count_nonzero(lt_mask))
+        lt_count += lt_n
+        if lt_n:
+            strip_max_lt = vals[lt_mask].max()
+            max_lt = strip_max_lt if max_lt is None or strip_max_lt > max_lt else max_lt
+        eq_count += int(np.count_nonzero(vals == pivot))
+        gt_mask = vals > pivot
+        if np.any(gt_mask):
+            strip_min_gt = vals[gt_mask].min()
+            min_gt = strip_min_gt if min_gt is None or strip_min_gt < min_gt else min_gt
+    return lt_count, eq_count, max_lt, min_gt
+
+
+def _resolve_strip_plateau(
+    strip_values_fn: Callable[[], Iterator[np.ndarray]],
+    lo_val: float,
+    hi_val: float,
+    k0: int,
+    k1: int,
+    idx: float,
+) -> float:
+    while lo_val < hi_val:
+        pivot: float | None = None
+        for vals in strip_values_fn():
+            in_win = vals[(vals >= lo_val) & (vals <= hi_val)]
+            if in_win.size:
+                uvals, counts = np.unique(in_win, return_counts=True)
+                pivot = float(uvals[int(np.argmax(counts))])
+                break
+        if pivot is None:
+            return lo_val
+        lt_count, eq_count, max_lt, min_gt = _strip_pivot_stats(strip_values_fn, pivot)
+        pivot_f32 = np.float32(pivot)
+        if lt_count <= k0 and k1 < lt_count + eq_count:
+            return float(pivot_f32)
+        if k0 == lt_count - 1 and k1 == lt_count and max_lt is not None:
+            return _percentile_lerp_f32(max_lt, pivot_f32, idx)
+        if k0 == lt_count + eq_count - 1 and k1 == lt_count + eq_count and min_gt is not None:
+            return _percentile_lerp_f32(pivot_f32, min_gt, idx)
+        if k1 < lt_count and max_lt is not None:
+            hi_val = float(max_lt)
+        elif min_gt is not None:
+            lo_val = float(min_gt)
+        else:
+            return float(pivot_f32)
+    return lo_val
+
+
+def _solve_single_percentile(
+    strip_values_fn: Callable[[], Iterator[np.ndarray]],
+    total: int,
+    lo_val: float,
+    hi_val: float,
+    q: float,
+    max_samples: int,
+) -> float:
+    if lo_val == hi_val:
+        return lo_val
+    idx = float(np.true_divide(q, 100.0)) * (total - 1)
+    k0, k1 = int(np.floor(idx)), int(np.ceil(idx))
+    bins = 65536
+    lo_w, hi_w = lo_val, hi_val
+    for _ in range(6):
+        hist, count_below, win_min, win_max, win_count = _strip_window_hist(strip_values_fn, lo_w, hi_w, bins)
+        if win_count == 0 or win_min == win_max:
+            return win_min if win_count else lo_w
+        span = hi_w - lo_w
+        cdf = np.cumsum(hist)
+        b0 = min(int(np.searchsorted(cdf, (k0 - count_below) + 1, side="left")), bins - 1)
+        b1 = min(int(np.searchsorted(cdf, (k1 - count_below) + 1, side="left")), bins - 1)
+        step = span / (bins - 1)
+        new_lo = max(win_min, lo_w + (b0 - 0.5) * step) if b0 > 0 else win_min
+        new_hi = min(win_max, lo_w + (b1 + 1.5) * step)
+        win_slice = int(cdf[b1]) - (int(cdf[b0 - 1]) if b0 > 0 else 0)
+        lo_w, hi_w = new_lo, new_hi
+        if win_slice <= max_samples or hi_w <= lo_w:
+            break
+    samples: list[np.ndarray] = []
+    exact_below = 0
+    collected = 0
+    for vals in strip_values_fn():
+        if vals.size == 0:
+            continue
+        exact_below += int(np.count_nonzero(vals < lo_w))
+        in_win = vals[(vals >= lo_w) & (vals <= hi_w)]
+        if in_win.size:
+            collected += int(in_win.size)
+            if collected > max_samples:
+                del samples
+                return _resolve_strip_plateau(strip_values_fn, lo_w, hi_w, k0, k1, idx)
+            samples.append(in_win)
+    if not samples:
+        return lo_w
+    merged = np.sort(np.concatenate(samples))
+    v0 = merged[min(max(k0 - exact_below, 0), merged.size - 1)]
+    v1 = merged[min(max(k1 - exact_below, 0), merged.size - 1)]
+    return _percentile_lerp_f32(v0, v1, idx)
+
+
+def _bounded_strip_percentiles(
+    strip_values_fn: Callable[[], Iterator[np.ndarray]],
+    percentiles: Sequence[float],
+    *,
+    max_samples: int | None = None,
+) -> list[float]:
+    limit = max(1, int(_MAX_PERCENTILE_SAMPLES if max_samples is None else max_samples))
+    chunks: list[np.ndarray] | None = []
+    total = 0
+    lo_val = float("inf")
+    hi_val = float("-inf")
+    for vals in strip_values_fn():
+        if vals.size == 0:
+            continue
+        total += int(vals.size)
+        lo_val = min(lo_val, float(vals.min()))
+        hi_val = max(hi_val, float(vals.max()))
+        if chunks is not None:
+            if total <= limit:
+                chunks.append(vals)
+            else:
+                chunks = None
+    if total == 0:
+        raise IndexError("cannot compute percentile of empty strip sequence")
+    if chunks is not None:
+        merged = np.concatenate(chunks)
+        return [float(v) for v in np.percentile(merged, percentiles)]
+    return [_solve_single_percentile(strip_values_fn, total, lo_val, hi_val, q, limit) for q in percentiles]
+
+
+def _partition_texture_rects(
+    shape: tuple[int, int], rois: Sequence[Mapping[str, Any]] | None
+) -> tuple[bool, list[list[int]], list[list[int]]]:
+    norm_rois = _normalize_rois_to_target(rois, shape, roi_space="target")
+    texture_rects = [
+        r["rect"]
+        for r in norm_rois
         if r["policy"] == "texture_allowed" or r["kind"] in _TEXTURE_ROI_KINDS
     ]
-    if not texture_rois:
-        return np.ones((h, w), dtype=bool)
-    pool_mask = np.zeros((h, w), dtype=bool)
-    for r in texture_rois:
-        rx, ry, rw, rh = r["rect"]
-        pool_mask[ry:ry + rh, rx:rx + rw] = True
-    for r in norm_rois:
-        if (r["policy"] == "preserve" or r["override"] == "lock" or r["kind"] in _CONTOUR_ROI_KINDS) and r["override"] != "unlock":
-            rx, ry, rw, rh = r["rect"]
-            pool_mask[ry:ry + rh, rx:rx + rw] = False
-    return pool_mask
+    if not texture_rects:
+        return False, [], []
+    lock_rects = [
+        r["rect"]
+        for r in norm_rois
+        if (r["policy"] == "preserve" or r["override"] == "lock" or r["kind"] in _CONTOUR_ROI_KINDS)
+        and r["override"] != "unlock"
+    ]
+    return True, texture_rects, lock_rects
 
 
-def _masked_values_strips(plane: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    height = plane.shape[0]
-    chunks = []
+def _paint_rects_strip(strip: np.ndarray, y0: int, y1: int, rects: Sequence[Sequence[int]], value: bool) -> None:
+    strip_h = y1 - y0
+    for rx, ry, rw, rh in rects:
+        sy0 = max(0, ry - y0)
+        sy1 = min(strip_h, ry + rh - y0)
+        if sy1 > sy0:
+            strip[sy0:sy1, rx:rx + rw] = value
+
+
+def _texture_pool_strip(
+    y0: int,
+    y1: int,
+    width: int,
+    has_texture_rois: bool,
+    texture_rects: Sequence[Sequence[int]],
+    lock_rects: Sequence[Sequence[int]],
+) -> np.ndarray:
+    if not has_texture_rois:
+        return np.ones((y1 - y0, width), dtype=bool)
+    strip = np.zeros((y1 - y0, width), dtype=bool)
+    _paint_rects_strip(strip, y0, y1, texture_rects, True)
+    _paint_rects_strip(strip, y0, y1, lock_rects, False)
+    return strip
+
+
+def _count_texture_pool(
+    height: int,
+    width: int,
+    has_texture_rois: bool,
+    texture_rects: Sequence[Sequence[int]],
+    lock_rects: Sequence[Sequence[int]],
+) -> int:
+    if not has_texture_rois:
+        return height * width
+    total = 0
     for y0 in range(0, height, _STRIP_ROWS):
         y1 = min(height, y0 + _STRIP_ROWS)
-        m_s = mask[y0:y1]
-        if np.any(m_s):
-            chunks.append(np.asarray(plane[y0:y1][m_s], dtype=np.float32))
-    return np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
+        strip = _texture_pool_strip(y0, y1, width, True, texture_rects, lock_rects)
+        total += int(np.count_nonzero(strip))
+    return total
 
 
-def _texture_interior_mask(y_bic: np.ndarray, pool_mask: np.ndarray) -> np.ndarray:
-    height = y_bic.shape[0]
-    with _float32_plane(y_bic.shape) as mag_ref:
+def _populate_interior_mask(
+    y_bic: np.ndarray,
+    interior_mask: np.ndarray,
+    has_texture_rois: bool,
+    texture_rects: Sequence[Sequence[int]],
+    lock_rects: Sequence[Sequence[int]],
+    pool_count: int,
+) -> int:
+    height, width = y_bic.shape
+    with _float32_plane((height, width)) as mag_ref:
         _fill_sobel_magnitude(y_bic, mag_ref)
-        mag_pool = _masked_values_strips(mag_ref, pool_mask)
-        low_t = max(2.0, float(np.percentile(mag_pool, 25)))
-        high_t = max(low_t + 1.0, float(np.percentile(mag_pool, 80)))
-        del mag_pool
-        interior_mask = np.empty_like(pool_mask)
+
+        def _pool_mag_strips() -> Iterator[np.ndarray]:
+            for y0 in range(0, height, _STRIP_ROWS):
+                y1 = min(height, y0 + _STRIP_ROWS)
+                pool_s = _texture_pool_strip(y0, y1, width, has_texture_rois, texture_rects, lock_rects)
+                if np.any(pool_s):
+                    yield np.asarray(mag_ref[y0:y1], dtype=np.float32)[pool_s]
+
+        p25, p80 = _bounded_strip_percentiles(_pool_mag_strips, (25.0, 80.0))
+        low_t = max(2.0, p25)
+        high_t = max(low_t + 1.0, p80)
         interior_count = 0
         for y0 in range(0, height, _STRIP_ROWS):
             y1 = min(height, y0 + _STRIP_ROWS)
+            pool_s = _texture_pool_strip(y0, y1, width, has_texture_rois, texture_rects, lock_rects)
             mag_s = mag_ref[y0:y1]
-            int_s = pool_mask[y0:y1] & (mag_s >= low_t) & (mag_s <= high_t)
+            int_s = pool_s & (mag_s >= low_t) & (mag_s <= high_t)
             interior_mask[y0:y1] = int_s
             interior_count += int(np.count_nonzero(int_s))
-    min_interior = min(64, max(1, int(np.count_nonzero(pool_mask)) // 2))
-    return pool_mask if interior_count < min_interior else interior_mask
+    min_interior = min(64, max(1, pool_count // 2))
+    if interior_count < min_interior:
+        for y0 in range(0, height, _STRIP_ROWS):
+            y1 = min(height, y0 + _STRIP_ROWS)
+            interior_mask[y0:y1] = _texture_pool_strip(
+                y0, y1, width, has_texture_rois, texture_rects, lock_rects
+            )
+        return pool_count
+    return interior_count
 
 
 def _compute_texture_ratios(
@@ -248,86 +493,107 @@ def measure_interior_texture_retention(
     if not _all_finite(candidate_rgb) or not _all_finite(bicubic_rgb):
         return _texture_unavailable("nonfinite_input")
 
-    pool_mask = _build_texture_pool_mask((h, w), rois)
-    if not np.any(pool_mask):
+    has_texture_rois, texture_rects, lock_rects = _partition_texture_rects((h, w), rois)
+    pool_count = _count_texture_pool(h, w, has_texture_rois, texture_rects, lock_rects)
+    if pool_count == 0:
         return _texture_unavailable("empty_texture_roi_pool")
 
     bands = {"mid": (0.06, 0.25, True)}
-    with _float32_plane((h, w)) as y_bic:
-        _fill_bt709_luminance(bicubic_rgb, y_bic)
-        interior_mask = _texture_interior_mask(y_bic, pool_mask)
-        del pool_mask
-        var_bic, baseline = _highpass_statistics(y_bic, interior_mask, bands, variance=True)
-    with _float32_plane((h, w)) as y_cand:
-        _fill_bt709_luminance(candidate_rgb, y_cand)
-        var_cand, candidate = _highpass_statistics(y_cand, interior_mask, bands, variance=True)
+    with _bool_plane((h, w)) as interior_mask:
+        with _float32_plane((h, w)) as y_bic:
+            _fill_bt709_luminance(bicubic_rgb, y_bic)
+            interior_count = _populate_interior_mask(
+                y_bic, interior_mask, has_texture_rois, texture_rects, lock_rects, pool_count
+            )
+            var_bic, baseline = _highpass_statistics(y_bic, interior_mask, bands, variance=True)
+        with _float32_plane((h, w)) as y_cand:
+            _fill_bt709_luminance(candidate_rgb, y_cand)
+            var_cand, candidate = _highpass_statistics(y_cand, interior_mask, bands, variance=True)
 
     var_ratio, midband_ratio = _compute_texture_ratios(var_cand, candidate, var_bic, baseline)
     passed = (var_ratio >= 1.0) and (midband_ratio >= 1.0)
     return {
         "interior_texture_variance_ratio": round(var_ratio, 6),
         "interior_midband_energy_ratio": round(midband_ratio, 6),
-        "interior_pixel_count": int(np.count_nonzero(interior_mask)),
+        "interior_pixel_count": int(interior_count),
         "passed": bool(passed),
         "reason": None if passed else "texture_smoothed_below_bicubic",
     }
 
 
-def _build_roi_scope_mask(shape: tuple[int, int], rois: Sequence[Mapping[str, Any]] | None) -> np.ndarray | None:
-    h, w = shape
-    norm_rois = _normalize_rois_to_target(rois, (h, w), roi_space="target")
-    if not norm_rois:
+def _roi_scope_strip(
+    y0: int, y1: int, width: int, scope_rects: Sequence[Sequence[int]] | None
+) -> np.ndarray | None:
+    if scope_rects is None:
         return None
-    roi_mask = np.zeros((h, w), dtype=bool)
-    for r in norm_rois:
-        rx, ry, rw, rh = r["rect"]
-        roi_mask[ry:ry + rh, rx:rx + rw] = True
-    return roi_mask
+    strip = np.zeros((y1 - y0, width), dtype=bool)
+    _paint_rects_strip(strip, y0, y1, scope_rects, True)
+    return strip
 
 
-def _dilate_contour_core(contour_core: np.ndarray, roi_mask: np.ndarray | None) -> np.ndarray:
-    height = contour_core.shape[0]
-    kernel5 = np.ones((5, 5), np.uint8)
-    band = np.empty_like(contour_core)
-    for y0 in range(0, height, _STRIP_ROWS):
-        y1 = min(height, y0 + _STRIP_ROWS)
-        sy0 = max(0, y0 - _SOBEL_MORPHO_PAD)
-        sy1 = min(height, y1 + _SOBEL_MORPHO_PAD)
-        sl = slice(y0 - sy0, y1 - sy0)
-        dil_s = cv2.dilate(contour_core[sy0:sy1].astype(np.uint8), kernel5, iterations=1)[sl] > 0
-        if roi_mask is not None:
-            dil_s &= roi_mask[y0:y1]
-        band[y0:y1] = dil_s
-    return band
-
-
-def _contour_band(y_bic: np.ndarray, rois: Sequence[Mapping[str, Any]] | None) -> np.ndarray:
+def _populate_contour_band(
+    y_bic: np.ndarray,
+    contour_band: np.ndarray,
+    rois: Sequence[Mapping[str, Any]] | None,
+) -> int:
     h, w = y_bic.shape
-    roi_mask = _build_roi_scope_mask((h, w), rois)
+    norm_rois = _normalize_rois_to_target(rois, (h, w), roi_space="target")
+    scope_rects = [r["rect"] for r in norm_rois] if norm_rois else None
+    kernel5 = np.ones((5, 5), np.uint8)
     with _float32_plane((h, w)) as mag_ref:
         _fill_sobel_magnitude(y_bic, mag_ref)
-        mag_scope = _masked_values_strips(mag_ref, roi_mask) if roi_mask is not None else mag_ref
-        edge_thresh = max(12.0, float(np.percentile(mag_scope, 90)))
-        del mag_scope
-        contour_core = np.empty((h, w), dtype=bool)
+
+        def _scope_mag_strips() -> Iterator[np.ndarray]:
+            for y0 in range(0, h, _STRIP_ROWS):
+                y1 = min(h, y0 + _STRIP_ROWS)
+                mag_s = np.asarray(mag_ref[y0:y1], dtype=np.float32)
+                roi_s = _roi_scope_strip(y0, y1, w, scope_rects)
+                if roi_s is None:
+                    yield mag_s.ravel()
+                elif np.any(roi_s):
+                    yield mag_s[roi_s]
+
+        (p90,) = _bounded_strip_percentiles(_scope_mag_strips, (90.0,))
+        edge_thresh = max(12.0, p90)
         any_core = False
         for y0 in range(0, h, _STRIP_ROWS):
             y1 = min(h, y0 + _STRIP_ROWS)
             core_s = mag_ref[y0:y1] >= edge_thresh
-            if roi_mask is not None:
-                core_s &= roi_mask[y0:y1]
-            contour_core[y0:y1] = core_s
-            if not any_core and np.any(core_s):
+            roi_s = _roi_scope_strip(y0, y1, w, scope_rects)
+            if roi_s is not None:
+                core_s &= roi_s
+            if np.any(core_s):
                 any_core = True
-    if not any_core:
-        return roi_mask if roi_mask is not None else np.ones((h, w), dtype=bool)
-    return _dilate_contour_core(contour_core, roi_mask)
+                break
+        contour_count = 0
+        if not any_core:
+            for y0 in range(0, h, _STRIP_ROWS):
+                y1 = min(h, y0 + _STRIP_ROWS)
+                roi_s = _roi_scope_strip(y0, y1, w, scope_rects)
+                fill_s = np.ones((y1 - y0, w), dtype=bool) if roi_s is None else roi_s
+                contour_band[y0:y1] = fill_s
+                contour_count += int(np.count_nonzero(fill_s))
+            return contour_count
+        for y0 in range(0, h, _STRIP_ROWS):
+            y1 = min(h, y0 + _STRIP_ROWS)
+            sy0 = max(0, y0 - _SOBEL_MORPHO_PAD)
+            sy1 = min(h, y1 + _SOBEL_MORPHO_PAD)
+            core_pad = np.asarray(mag_ref[sy0:sy1], dtype=np.float32) >= edge_thresh
+            if scope_rects is not None:
+                core_pad &= _roi_scope_strip(sy0, sy1, w, scope_rects)
+            dil_s = cv2.dilate(core_pad.astype(np.uint8), kernel5, iterations=1)[y0 - sy0:y1 - sy0] > 0
+            if scope_rects is not None:
+                dil_s &= _roi_scope_strip(y0, y1, w, scope_rects)
+            contour_band[y0:y1] = dil_s
+            contour_count += int(np.count_nonzero(dil_s))
+        return contour_count
 
 
-def _contour_excursion(y_cand: np.ndarray, y_bic: np.ndarray, contour_band: np.ndarray) -> tuple[float, float, float]:
+def _excursion_strips(
+    y_cand: np.ndarray, y_bic: np.ndarray, contour_band: np.ndarray
+) -> Iterator[np.ndarray]:
     height = y_bic.shape[0]
     kernel5 = np.ones((5, 5), np.uint8)
-    chunks = []
     for y0 in range(0, height, _STRIP_ROWS):
         y1 = min(height, y0 + _STRIP_ROWS)
         m_s = contour_band[y0:y1]
@@ -341,11 +607,46 @@ def _contour_excursion(y_cand: np.ndarray, y_bic: np.ndarray, contour_band: np.n
         lmin_s = cv2.erode(yb_pad, kernel5)[sl]
         yc_s = np.asarray(y_cand[y0:y1], dtype=np.float32)
         exc_s = np.maximum(np.float32(0.0), yc_s - lmax_s) + np.maximum(np.float32(0.0), lmin_s - yc_s)
-        chunks.append(exc_s[m_s])
-    band_exc = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
-    overshoot_mean = float(np.mean(band_exc))
-    overshoot_p95 = float(np.percentile(band_exc, 95))
-    overshoot_frac = float(np.mean(band_exc > 2.0))
+        yield exc_s[m_s]
+
+
+def _contour_excursion(y_cand: np.ndarray, y_bic: np.ndarray, contour_band: np.ndarray) -> tuple[float, float, float]:
+    limit = max(1, int(_MAX_PERCENTILE_SAMPLES))
+    chunks: list[np.ndarray] | None = []
+    total = 0
+    lo_val = float("inf")
+    hi_val = float("-inf")
+    sum_exc = 0.0
+    gt2_count = 0
+    for exc_s in _excursion_strips(y_cand, y_bic, contour_band):
+        if exc_s.size == 0:
+            continue
+        total += int(exc_s.size)
+        lo_val = min(lo_val, float(exc_s.min()))
+        hi_val = max(hi_val, float(exc_s.max()))
+        sum_exc += float(np.sum(exc_s, dtype=np.float64))
+        gt2_count += int(np.count_nonzero(exc_s > 2.0))
+        if chunks is not None:
+            if total <= limit:
+                chunks.append(exc_s)
+            else:
+                chunks = None
+    if total == 0:
+        empty = np.empty(0, dtype=np.float32)
+        return float(np.mean(empty)), float(np.percentile(empty, 95)), float(np.mean(empty > 2.0))
+    if chunks is not None:
+        band_exc = np.concatenate(chunks)
+        return float(np.mean(band_exc)), float(np.percentile(band_exc, 95)), float(np.mean(band_exc > 2.0))
+    overshoot_mean = float(sum_exc / total)
+    overshoot_frac = float(gt2_count / total)
+    overshoot_p95 = _solve_single_percentile(
+        lambda: _excursion_strips(y_cand, y_bic, contour_band),
+        total,
+        lo_val,
+        hi_val,
+        95.0,
+        limit,
+    )
     return overshoot_mean, overshoot_p95, overshoot_frac
 
 
@@ -388,14 +689,15 @@ def measure_oversharpening_restraint(
         return _contour_unavailable("nonfinite_input")
 
     bands = {"mid": (0.06, 0.25, True), "nyq": (0.25, 0.50, False)}
-    with _float32_plane((h, w)) as y_cand:
-        _fill_bt709_luminance(candidate_rgb, y_cand)
-        with _float32_plane((h, w)) as y_bic:
-            _fill_bt709_luminance(bicubic_rgb, y_bic)
-            contour_band = _contour_band(y_bic, rois)
-            _, baseline = _highpass_statistics(y_bic, contour_band, bands)
-            overshoot_mean, overshoot_p95, overshoot_frac = _contour_excursion(y_cand, y_bic, contour_band)
-        _, candidate = _highpass_statistics(y_cand, contour_band, bands)
+    with _bool_plane((h, w)) as contour_band:
+        with _float32_plane((h, w)) as y_cand:
+            _fill_bt709_luminance(candidate_rgb, y_cand)
+            with _float32_plane((h, w)) as y_bic:
+                _fill_bt709_luminance(bicubic_rgb, y_bic)
+                contour_count = _populate_contour_band(y_bic, contour_band, rois)
+                _, baseline = _highpass_statistics(y_bic, contour_band, bands)
+                overshoot_mean, overshoot_p95, overshoot_frac = _contour_excursion(y_cand, y_bic, contour_band)
+            _, candidate = _highpass_statistics(y_cand, contour_band, bands)
 
     ratio_c, nyquist_gain = _contour_frequency_ratios(candidate, baseline)
     failed = (
@@ -409,7 +711,7 @@ def measure_oversharpening_restraint(
         "contour_overshoot_frac": round(overshoot_frac, 6),
         "contour_nyquist_to_midband_ratio": round(ratio_c, 6),
         "contour_nyquist_gain_vs_bicubic": round(nyquist_gain, 6),
-        "contour_pixel_count": int(np.count_nonzero(contour_band)),
+        "contour_pixel_count": int(contour_count),
         "passed": not failed,
         "reason": "oversharpening_halo_ringing" if failed else None,
     }
