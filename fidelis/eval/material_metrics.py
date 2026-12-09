@@ -9,10 +9,13 @@ import numpy as np
 
 from fidelis.eval.roi_normalization import normalize_rois_to_target as _normalize_rois_to_target
 from fidelis.eval.texture_metrics import (
+    _MEMMAP_PIXEL_THRESHOLD,
     _SPECTRAL_MEMORY_THRESHOLD,
     _all_finite,
     _bt709_luminance,
     _fft_power_spectrum,
+    _fill_bt709_luminance,
+    _float32_plane,
 )
 from fidelis.postprocess.roi_protection import screen_internal_drift
 
@@ -76,13 +79,40 @@ def _orientation_coherence(yr, yc):
     return float(chosen["cos_sum"] / max(chosen["count"], 1))
 
 
+def _strip_mean_f32(plane: np.ndarray) -> float:
+    height, width = plane.shape
+    total = 0.0
+    for y0 in range(0, height, _ORIENTATION_STRIP_ROWS):
+        y1 = min(height, y0 + _ORIENTATION_STRIP_ROWS)
+        total += float(np.sum(plane[y0:y1], dtype=np.float64))
+    return total / max(height * width, 1)
+
+
+def _fill_zero_mean(src: np.ndarray, dst: np.ndarray, mean_val: float) -> None:
+    height = src.shape[0]
+    offset = np.float32(mean_val)
+    for y0 in range(0, height, _ORIENTATION_STRIP_ROWS):
+        y1 = min(height, y0 + _ORIENTATION_STRIP_ROWS)
+        dst[y0:y1] = np.asarray(src[y0:y1], dtype=np.float32) - offset
+
+
 def _weave_spectrum(yr, yc, rh, rw):
     # 2D FFT periodicity coherence (exclude DC/very-low-frequency envelope r_px < 2)
+    if yr.size > _SPECTRAL_MEMORY_THRESHOLD:
+        from fidelis.eval.spectral_memory import spectral_weave_coherence
+
+        if yr.size <= _MEMMAP_PIXEL_THRESHOLD:
+            yr_zm = yr - float(np.mean(yr))
+            yc_zm = yc - float(np.mean(yc))
+            return spectral_weave_coherence(yr_zm, yc_zm)
+        mean_r = _strip_mean_f32(yr)
+        mean_c = _strip_mean_f32(yc)
+        with _float32_plane((rh, rw)) as yr_zm, _float32_plane((rh, rw)) as yc_zm:
+            _fill_zero_mean(yr, yr_zm, mean_r)
+            _fill_zero_mean(yc, yc_zm, mean_c)
+            return spectral_weave_coherence(yr_zm, yc_zm)
     yr_zm = yr - float(np.mean(yr))
     yc_zm = yc - float(np.mean(yc))
-    if yr_zm.size > _SPECTRAL_MEMORY_THRESHOLD:
-        from fidelis.eval.spectral_memory import spectral_weave_coherence
-        return spectral_weave_coherence(yr_zm, yc_zm)
     p_r = _fft_power_spectrum(yr_zm)
     p_c = _fft_power_spectrum(yc_zm)
 
@@ -141,9 +171,17 @@ def _measure_fabric(norm_rois, candidate_rgb, bicubic_rgb):
         if r["kind"] != "fabric":
             continue
         rx, ry, rw, rh = r["rect"]
-        yr = _bt709_luminance(bicubic_rgb[ry:ry + rh, rx:rx + rw])
-        yc = _bt709_luminance(candidate_rgb[ry:ry + rh, rx:rx + rw])
-        fabric_reports.append(_fabric_report(r, yc, yr))
+        ref_roi = bicubic_rgb[ry:ry + rh, rx:rx + rw]
+        cand_roi = candidate_rgb[ry:ry + rh, rx:rx + rw]
+        if rw * rh <= _MEMMAP_PIXEL_THRESHOLD:
+            yr = _bt709_luminance(ref_roi)
+            yc = _bt709_luminance(cand_roi)
+            fabric_reports.append(_fabric_report(r, yc, yr))
+        else:
+            with _float32_plane((rh, rw)) as yr, _float32_plane((rh, rw)) as yc:
+                _fill_bt709_luminance(ref_roi, yr)
+                _fill_bt709_luminance(cand_roi, yc)
+                fabric_reports.append(_fabric_report(r, yc, yr))
     fabric_passed = all(report["passed"] for report in fabric_reports)
     fabric_measurement_unavailable = any(report["weave_orientation_coherence"] is None for report in fabric_reports)
     return fabric_reports, fabric_passed, fabric_measurement_unavailable

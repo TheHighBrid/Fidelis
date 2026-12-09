@@ -1,5 +1,17 @@
 # Fresh-context handoff
 
+## Bounded F2/F3 bool masks, streaming percentiles, F4 fabric memmaps & zero-copy RGB audition · 2026-12-08
+
+On `work/f13-bounded-texture-material-metrics` (based on `origin/main` `1eb2e23` / PR `#168`),
+[checkpoint](checkpoints/2026-12-08-bounded-eval-and-rgb-audition.md) adds memmap-backed `bool` masks
+(`_memmap_plane` / `_bool_plane` above `16_000_000` px) and bounded histogram/plateau streaming
+percentiles (`_bounded_stream_percentile`, `_MAX_PERCENTILE_SAMPLES = 1_000_000`) in
+`fidelis/eval/texture_metrics.py`, memmap-backed fabric ROI luminance/zero-mean buffers in
+`fidelis/eval/material_metrics.py`, and zero-copy `input_color_order="rgb"` in
+`_run_single_case_audition` (`fidelis/studio/audition.py`). On Apple M1 (`8 GB` RAM), `100 MP`
+full-frame F2+F3 peak memory footprint dropped from `1,507.6 MiB` (`7aa8d0c`) to **`231.8 MiB`**
+(`-84.6%`, `0` swaps). `MEL-66` (`F13`) stays `In Progress`; external `E2..E4` gates remain open.
+
 ## Memmap-backed `RestorationRunner`, `MultiDiffusionTiler`, `compose_regions` & `audition.py` · 2026-12-08
 
 On `work/f13-memmap-runner-audition` (based on `origin/main` `7aa8d0c` / PR `#167`),

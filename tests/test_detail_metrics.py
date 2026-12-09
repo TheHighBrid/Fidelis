@@ -203,6 +203,77 @@ class DetailMetricsTests(unittest.TestCase):
             self.assertEqual(measure_oversharpening_restraint(cand_rgb, bic_rgb), expected_f3_full)
             self.assertEqual(measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=rois), expected_f3_roi)
 
+        with (
+            patch.object(texture_metrics, "_STRIP_ROWS", 43),
+            patch.object(texture_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+            patch.object(texture_metrics, "_MAX_PERCENTILE_SAMPLES", 512),
+        ):
+            f2_full = measure_interior_texture_retention(cand_rgb, bic_rgb)
+            f2_roi = measure_interior_texture_retention(cand_rgb, bic_rgb, rois=rois)
+            f3_full = measure_oversharpening_restraint(cand_rgb, bic_rgb)
+            f3_roi = measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=rois)
+            self.assertEqual(f2_full, expected_f2_full)
+            self.assertEqual(f2_roi, expected_f2_roi)
+            self.assertEqual(f3_full["passed"], expected_f3_full["passed"])
+            self.assertEqual(f3_full["contour_pixel_count"], expected_f3_full["contour_pixel_count"])
+            self.assertEqual(f3_roi["passed"], expected_f3_roi["passed"])
+            self.assertEqual(f3_roi["contour_pixel_count"], expected_f3_roi["contour_pixel_count"])
+            for k in ("contour_overshoot_mean", "contour_overshoot_p95", "contour_overshoot_frac",
+                      "contour_nyquist_to_midband_ratio", "contour_nyquist_gain_vs_bicubic"):
+                self.assertAlmostEqual(f3_full[k], expected_f3_full[k], places=5)
+                self.assertAlmostEqual(f3_roi[k], expected_f3_roi[k], places=5)
+
+        with (
+            patch.object(texture_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+            patch.object(texture_metrics, "_MAX_PERCENTILE_SAMPLES", 512),
+            patch.object(texture_metrics, "_PERCENTILE_HIST_BINS", 16),
+        ):
+            def _iter_plateau():
+                yield np.full(400, 7.5, dtype=np.float32)
+                yield np.array([1.0, 2.0, 7.5, 19.0], dtype=np.float32)
+                yield np.full(400, 7.5, dtype=np.float32)
+
+            expected_plat = float(np.percentile(np.concatenate(list(_iter_plateau())), 90.0))
+            actual_plat = texture_metrics._bounded_stream_percentile(_iter_plateau, 90.0, 804)
+            self.assertEqual(actual_plat, expected_plat)
+
+            flat = np.full((64, 64, 3), 128, dtype=np.uint8)
+            self.assertEqual(
+                measure_oversharpening_restraint(flat, flat),
+                {"contour_overshoot_mean": 0.0, "contour_overshoot_p95": 0.0, "contour_overshoot_frac": 0.0,
+                 "contour_nyquist_to_midband_ratio": 0.0, "contour_nyquist_gain_vs_bicubic": 1.0,
+                 "contour_pixel_count": 4096, "passed": True, "reason": None},
+            )
+            with texture_metrics._bool_plane((64, 64)) as mask_mm:
+                self.assertIsInstance(mask_mm, np.memmap)
+                self.assertEqual(mask_mm.dtype, bool)
+
+    def test_fabric_memmap_luminance_and_zero_mean_match_reference(self) -> None:
+        from unittest.mock import patch
+
+        from fidelis.eval import material_metrics, texture_metrics
+        from fidelis.eval.material_metrics import measure_fabric_hardware_faithfulness
+
+        rng = np.random.default_rng(77)
+        bic = rng.integers(0, 256, (96, 84, 3), dtype=np.uint8)
+        cand = np.clip(bic.astype(np.int16) + rng.integers(-6, 7, (96, 84, 3)), 0, 255).astype(np.uint8)
+        rois = [{"id": "fab", "kind": "fabric", "policy": "texture_allowed", "rect": [8, 8, 64, 64]}]
+        ref = measure_fabric_hardware_faithfulness(cand, bic, rois=rois)
+
+        with (
+            patch.object(texture_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+            patch.object(material_metrics, "_MEMMAP_PIXEL_THRESHOLD", 1024),
+            patch.object(material_metrics, "_SPECTRAL_MEMORY_THRESHOLD", 0),
+        ):
+            actual = measure_fabric_hardware_faithfulness(cand, bic, rois=rois)
+        self.assertEqual(actual["fabric_weave_passed"], ref["fabric_weave_passed"])
+        for key in ("weave_orientation_coherence", "weave_fft_coherence", "weave_energy_ratio"):
+            self.assertAlmostEqual(
+                actual["fabric_reports"][0][key],
+                ref["fabric_reports"][0][key],
+                places=5,
+            )
+
     def test_nonfinite_float_input_fails_closed_via_strip_check(self) -> None:
         from unittest.mock import patch
 

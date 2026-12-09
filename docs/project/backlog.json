@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "bounded_eval_and_rgb_audition_checkpoint": "docs/project/checkpoints/2026-12-08-bounded-eval-and-rgb-audition.md",
   "memmap_runner_audition_checkpoint": "docs/project/checkpoints/2026-12-08-memmap-runner-audition.md",
   "macro_keyhole_blend035_checkpoint": "docs/project/checkpoints/2026-12-08-macro-keyhole-blend035.md",
   "macro_debossed_blend035_checkpoint": "docs/project/checkpoints/2026-12-01-macro-debossed-blend035.md",
@@ -19,13 +20,13 @@
 
   "execution_checkpoint": "docs/project/checkpoints/2026-11-27-twill-198mp-raw-checkpoint-eval.md",
   "snapshot_date": "2026-12-08",
-  "code_snapshot": "7aa8d0c",
+  "code_snapshot": "1eb2e23",
   "code_branch": "main",
-  "code_pr": "https://github.com/TheHighBrid/Fidelis/pull/167",
+  "code_pr": "https://github.com/TheHighBrid/Fidelis/pull/168",
   "canonical_spec": "docs/FIDELIS_STUDIO_PLAN.md",
   "coordination_project": "https://linear.app/melato/project/fidelis-studio-a057f366fa71",
   "umbrella": "MEL-53",
-  "note": "Committed coordination snapshot reconciled against main (7aa8d0c, PR #167) and Linear P-MEL-3. F01-F04, F05-A, F05-B, F07-A, F07-B, F08-A, F08-B, F09, F10, F11, F12-A, F14, F15 (including #147 hash-locked offline Python installer and #149 macOS arm64 native preview bootstrap), F17, and D01-D04 are merged into main and Done. F05, F06, F07, F08, F12, F13, and F16 remain In Progress in both backlog.json and Linear pending SDXL GPU ComfyUI workflow/weights (blocked on host: 8 GB RAM, 127.0.0.1:8188 unreachable, no ComfyUI/SDXL checkpoints), commercial model license clearance, remaining 14/60 corpus slots & paid Clarity/Krea comparators, open GH #134 corpus/split reconciliation & missing mel_032 master, physical Android/iOS touch hardware review (adb/idevice_id absent), 30-case blind dual-reviewer ballots, and creative/release signoff.",
+  "note": "Committed coordination snapshot reconciled against main (1eb2e23, PR #168) and Linear P-MEL-3. F01-F04, F05-A, F05-B, F07-A, F07-B, F08-A, F08-B, F09, F10, F11, F12-A, F14, F15 (including #147 hash-locked offline Python installer and #149 macOS arm64 native preview bootstrap), F17, and D01-D04 are merged into main and Done. F05, F06, F07, F08, F12, F13, and F16 remain In Progress in both backlog.json and Linear pending SDXL GPU ComfyUI workflow/weights (blocked on host: 8 GB RAM, 127.0.0.1:8188 unreachable, no ComfyUI/SDXL checkpoints), commercial model license clearance, remaining 14/60 corpus slots & paid Clarity/Krea comparators, open GH #134 corpus/split reconciliation & missing mel_032 master, physical Android/iOS touch hardware review (adb/idevice_id absent), 30-case blind dual-reviewer ballots, and creative/release signoff.",
   "items": [
     {
       "id": "F01",
@@ -698,6 +699,6 @@
       "linear_id": "fb26feb5-8122-40cb-a6e1-01a83b4f542c"
     }
   ],
-  "latest_checkpoint": "docs/project/checkpoints/2026-12-08-macro-keyhole-blend035.md",
-  "checkpoint_base_commit": "085e2b5"
+  "latest_checkpoint": "docs/project/checkpoints/2026-12-08-memmap-runner-audition.md",
+  "checkpoint_base_commit": "1eb2e23"
 }
