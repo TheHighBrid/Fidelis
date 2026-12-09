@@ -538,11 +538,12 @@ def _run_single_case_audition(
         roi_space="target",
     )
     flat_metrics, _ = measure_pipeline_metrics(
-        src[:, :, ::-1],
-        result.image[:, :, ::-1],
-        bicubic_bgr=bicubic_rgb[:, :, ::-1],
+        src,
+        result.image,
+        bicubic_bgr=bicubic_rgb,
         rois=target_rois,
         roi_space="target",
+        input_color_order="rgb",
     )
 
     from fidelis.eval.detail_metrics import measure_oversharpening_restraint
