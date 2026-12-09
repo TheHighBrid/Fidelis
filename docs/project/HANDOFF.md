@@ -1,5 +1,25 @@
 # Fresh-context handoff
 
+## `195.1 MP` `mac_keyhole_buttonhole` `RealeSR-general-v3` (`blend0.35`) diagnostic & `backlog.json` reconciliation · 2026-12-08
+
+On `work/f13-macro-keyhole-20261208` (based on clean `origin/main` `085e2b5` / PR `#166`),
+[checkpoint](checkpoints/2026-12-08-macro-keyhole-blend035.md) records the completed `$0`-cost
+`RealeSR-general-v3` (`detail_blend_weight: 0.35`) diagnostic on non-conflicted `CC0-1.0`
+macro case `mac_keyhole_buttonhole` (`3024×4032 → 12096×16128`, `195.1 MP`,
+`871.86 s` real, `2.32 GiB` max RSS, `3.72 GiB` peak memory footprint, `0` swaps):
+`PASS_MATERIAL_DETAIL` (`drift: PASS`, `190,512` blocks, `0` flagged, `0.0 px` max shift,
+`0` locked mismatches on `purl_stitch`, CRC-verified PNGs, guarded output bitwise equal to
+`bicubic_4x.png` while raw `.npy` checkpoints stay preserved separately;
+`acceptance_summary.json` remains `overall_status: "failed"`), plus
+`docs/project/backlog.json` reconciliation to `085e2b5` (PR `#166`). Remaining on-disk
+non-conflicted calibration source `tex_charmeuse_satin` (`646.5 MP`, `satin_sheen`
+`texture_allowed` ROI) stays deferred on this `8 GB` RAM host (`RestorationRunner` +
+`audition.py` concurrent `1.81 GiB` arrays + `9.64 GiB` tiler memmaps); external `E2..E4`
+gates stay unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots,
+`F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid
+Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind
+ballots, `F16` dual-owner release signoff).
+
 ## `163.8 MP` `mac_debossed_leather_stamp` `RealeSR-general-v3` (`blend0.35`) diagnostic & `backlog.json` reconciliation · 2026-12-01
 
 On `work/f13-macro-debossed-20261201` (based on clean `origin/main` `47c81fb` / PR `#164`),
