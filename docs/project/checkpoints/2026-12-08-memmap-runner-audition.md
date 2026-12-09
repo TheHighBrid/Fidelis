@@ -13,7 +13,7 @@ Branch: `work/f13-memmap-runner-audition`.
 - **`fidelis/engine/tiler.py`**:
   - Added optional `out=` target support on `MultiDiffusionTiler.process(...)` and `_normalize_output(...)`, and allocated normalized outputs above `_MEMMAP_PIXEL_THRESHOLD` via `alloc_array_buffer(...)` so `RealESRGANNCNNBackend.restore(...)` blends `detail_blend_weight` in-place in 256-row strips without a second full-frame array.
 - **`fidelis/engine/restoration_runner.py`**:
-  - Updated `_bicubic_upscale(...)` above `_MEMMAP_PIXEL_THRESHOLD` to write into a memmap-backed buffer: exact integer scale factors resize 256-row-aligned strips via `Image.resize(..., box=...)` with bit-for-bit PIL `BICUBIC` parity, and non-integer target sizes copy 256-row crops and immediately close the temporary `PIL.Image`.
+  - Updated `_bicubic_upscale(...)` above `_MEMMAP_PIXEL_THRESHOLD` to write into a memmap-backed buffer: exact integer scale factors resize 256-row-aligned padded source strips (`_bicubic_upscale_integer_strips`, 4-row context padding) with bit-for-bit PIL `BICUBIC` parity, and non-integer target sizes copy 256-row crops (`_bicubic_upscale_crop_strips`) and immediately close the temporary `PIL.Image`.
   - Replaced `base_4x.copy()` (`BicubicBaselineBackend.restore`) and `raw_candidate.copy()` (`apply_texture_guard=False`) with `copy_array_strips(...)`.
   - Added optional `keep_base_4x: bool = False` on `RestorationRunner.run(...)` and `base_4x: np.ndarray | None = None` on `RestorationResult`.
 - **`fidelis/engine/checkpoints.py`**:

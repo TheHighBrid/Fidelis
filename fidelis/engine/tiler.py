@@ -5,10 +5,10 @@ overlapping tiles with 2D Gaussian feathering and tiled VAE reconstruction,
 enabling seamless upscaling up to 32,000x32,000 px without boundary seams.
 """
 
+import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
-import tempfile
 
 import numpy as np
 
@@ -176,16 +176,13 @@ class MultiDiffusionTiler:
         canvas_shape = (out_h, out_w, channels)
         weights_shape = (out_h, out_w, 1)
         target_dtype = np.dtype(np.uint8 if image.dtype == np.uint8 else np.float32)
-        target_out: np.ndarray | None = None
-        if out is not None:
-            if channels == 1 and image.ndim == 2 and out.shape == (out_h, out_w):
-                target_out = out[..., np.newaxis]
-            elif out.shape == canvas_shape:
-                target_out = out
-            else:
-                raise ValueError(f"out shape {out.shape} does not match expected {canvas_shape}")
-            if target_out.dtype != target_dtype or not target_out.flags.writeable:
-                raise ValueError(f"out must be a writable {target_dtype} array")
+        target_out = self._resolve_target_out(
+            out,
+            image_ndim=image.ndim,
+            channels=channels,
+            out_shape=(out_h, out_w),
+            target_dtype=target_dtype,
+        )
 
         if not use_memmap:
             global_canvas = np.zeros(canvas_shape, dtype=np.float32)
@@ -205,7 +202,6 @@ class MultiDiffusionTiler:
                 out_dtype=image.dtype,
                 read_strip=lambda y0, y1: (global_canvas[y0:y1], global_weights[y0:y1]),
                 out=target_out,
-                memmap_threshold=_MEMMAP_PIXEL_THRESHOLD,
             )
         else:
             f32 = np.dtype(np.float32)
@@ -245,7 +241,6 @@ class MultiDiffusionTiler:
                     out_dtype=image.dtype,
                     read_strip=_read_memmap_strip,
                     out=target_out,
-                    memmap_threshold=_MEMMAP_PIXEL_THRESHOLD,
                 )
 
         if channels == 1 and output.ndim == 3 and output.shape[2] == 1:
@@ -326,13 +321,34 @@ class MultiDiffusionTiler:
                 progress_callback((idx + 1) / total_tiles)
 
     @staticmethod
+    def _resolve_target_out(
+        out: np.ndarray | None,
+        *,
+        image_ndim: int,
+        channels: int,
+        out_shape: tuple[int, int],
+        target_dtype: np.dtype,
+    ) -> np.ndarray | None:
+        if out is None:
+            return None
+        canvas_shape = (*out_shape, channels)
+        if channels == 1 and image_ndim == 2 and out.shape == out_shape:
+            target_out = out[..., np.newaxis]
+        elif out.shape == canvas_shape:
+            target_out = out
+        else:
+            raise ValueError(f"out shape {out.shape} does not match expected {canvas_shape}")
+        if target_out.dtype != target_dtype or not target_out.flags.writeable:
+            raise ValueError(f"out must be a writable {target_dtype} array")
+        return target_out
+
+    @staticmethod
     def _normalize_output(
         *,
         canvas_shape: tuple[int, int, int],
         out_dtype: np.dtype,
         read_strip: Callable[[int, int], tuple[np.ndarray, np.ndarray]],
         out: np.ndarray | None = None,
-        memmap_threshold: int = _MEMMAP_PIXEL_THRESHOLD,
     ) -> np.ndarray:
         out_h = canvas_shape[0]
         is_uint8 = out_dtype == np.uint8
@@ -340,7 +356,7 @@ class MultiDiffusionTiler:
         output = (
             out
             if out is not None
-            else alloc_array_buffer(canvas_shape, target_dtype, memmap_threshold=memmap_threshold)
+            else alloc_array_buffer(canvas_shape, target_dtype, memmap_threshold=_MEMMAP_PIXEL_THRESHOLD)
         )
         half = np.float32(0.5)
         for y0 in range(0, out_h, _NORMALIZE_STRIP_ROWS):

@@ -141,6 +141,56 @@ def _enforce_exact_shape(
     return arr
 
 
+def _bicubic_upscale_integer_strips(
+    src_img: Image.Image,
+    out: np.ndarray,
+    tw: int,
+    th: int,
+) -> None:
+    sw, sh = src_img.size
+    sy = th // sh
+    strip_rows = max(sy, (256 // sy) * sy)
+    pad = 4
+    for y0 in range(0, th, strip_rows):
+        y1 = min(th, y0 + strip_rows)
+        sy0 = y0 // sy
+        sy1 = sh if y1 == th else (y1 // sy)
+        crop_sy0 = max(0, sy0 - pad)
+        crop_sy1 = min(sh, sy1 + pad)
+        crop_img = src_img.crop((0, crop_sy0, sw, crop_sy1))
+        try:
+            resized_crop = crop_img.resize(
+                (tw, (crop_sy1 - crop_sy0) * sy),
+                Image.Resampling.BICUBIC,
+            )
+            try:
+                dy0 = (sy0 - crop_sy0) * sy
+                out[y0:y1] = np.asarray(resized_crop, dtype=np.uint8)[dy0 : dy0 + (y1 - y0)]
+            finally:
+                resized_crop.close()
+        finally:
+            crop_img.close()
+
+
+def _bicubic_upscale_crop_strips(
+    src_img: Image.Image,
+    out: np.ndarray,
+    tw: int,
+    th: int,
+) -> None:
+    resized = src_img.resize((tw, th), Image.Resampling.BICUBIC)
+    try:
+        for y0 in range(0, th, 256):
+            y1 = min(th, y0 + 256)
+            crop_img = resized.crop((0, y0, tw, y1))
+            try:
+                out[y0:y1] = np.asarray(crop_img, dtype=np.uint8)
+            finally:
+                crop_img.close()
+    finally:
+        resized.close()
+
+
 def _bicubic_upscale(
     source_rgb: np.ndarray,
     target_w: int,
@@ -162,33 +212,9 @@ def _bicubic_upscale(
     sh, sw = source_rgb.shape[:2]
     with Image.fromarray(source_rgb) as src_img:
         if th % sh == 0 and tw % sw == 0:
-            sy = th // sh
-            strip_rows = max(sy, (256 // sy) * sy)
-            for y0 in range(0, th, strip_rows):
-                y1 = min(th, y0 + strip_rows)
-                sy0 = y0 // sy
-                sy1 = sh if y1 == th else (y1 // sy)
-                strip_img = src_img.resize(
-                    (tw, y1 - y0),
-                    Image.Resampling.BICUBIC,
-                    box=(0.0, float(sy0), float(sw), float(sy1)),
-                )
-                try:
-                    out[y0:y1] = np.asarray(strip_img, dtype=np.uint8)
-                finally:
-                    strip_img.close()
+            _bicubic_upscale_integer_strips(src_img, out, tw, th)
         else:
-            resized = src_img.resize((tw, th), Image.Resampling.BICUBIC)
-            try:
-                for y0 in range(0, th, 256):
-                    y1 = min(th, y0 + 256)
-                    crop_img = resized.crop((0, y0, tw, y1))
-                    try:
-                        out[y0:y1] = np.asarray(crop_img, dtype=np.uint8)
-                    finally:
-                        crop_img.close()
-            finally:
-                resized.close()
+            _bicubic_upscale_crop_strips(src_img, out, tw, th)
     return out
 
 

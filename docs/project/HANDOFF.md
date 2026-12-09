@@ -6,7 +6,7 @@ On `work/f13-memmap-runner-audition` (based on `origin/main` `7aa8d0c` / PR `#16
 [checkpoint](checkpoints/2026-12-08-memmap-runner-audition.md) records `TemporaryFile`-backed
 `np.memmap` array allocation (`alloc_array_buffer` / `copy_array_strips` in
 `fidelis/postprocess/regions.py`) above `16_000_000` px across `compose_regions`,
-`MultiDiffusionTiler.process` (`fidelis/engine/tiler.py`), strip-box `_bicubic_upscale` +
+`MultiDiffusionTiler.process` (`fidelis/engine/tiler.py`), padded-strip `_bicubic_upscale` +
 `keep_base_4x` (`fidelis/engine/restoration_runner.py`), strip-streamed `.npy` checkpoint
 writes (`fidelis/engine/checkpoints.py`), and `result.base_4x` reuse in
 `fidelis/studio/audition.py` (`710/710` unittest, `149/149` pytest, all 7 shell suites,
