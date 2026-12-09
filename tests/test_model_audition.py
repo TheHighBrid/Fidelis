@@ -673,7 +673,8 @@ class ModelAuditionTests(unittest.TestCase):
             self.assertIn("crops/c1/large_bic.png", html_text)
             self.assertIn("crops/c1/small_cand.png", html_text)
 
-    def test_audition_streams_full_frame_pngs_and_defers_bicubic_reference(self) -> None:
+    def test_audition_streams_full_frame_pngs_and_reuses_runner_bicubic_reference(self) -> None:
+        from fidelis.engine import restoration_runner as runner_mod
         from fidelis.studio import audition as audition_mod
         from fidelis.studio.png import inspect_cached_generated_png
 
@@ -684,19 +685,25 @@ class ModelAuditionTests(unittest.TestCase):
             Image.fromarray(src).save(src_path, format="PNG")
             runner = create_restoration_runner("bicubic")
             call_order: list[str] = []
-            orig_bicubic = audition_mod._bicubic_upscale
+            orig_runner_bicubic = runner_mod._bicubic_upscale
+            orig_audition_bicubic = audition_mod._bicubic_upscale
             orig_run = runner.run
 
-            def _tracked_bicubic(source_rgb: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
-                call_order.append("bicubic")
-                return orig_bicubic(source_rgb, target_w, target_h)
+            def _tracked_runner_bicubic(*args, **kwargs) -> np.ndarray:
+                call_order.append("runner_bicubic")
+                return orig_runner_bicubic(*args, **kwargs)
+
+            def _tracked_audition_bicubic(*args, **kwargs) -> np.ndarray:
+                call_order.append("audition_bicubic")
+                return orig_audition_bicubic(*args, **kwargs)
 
             def _tracked_run(*args, **kwargs):
                 call_order.append("runner")
                 return orig_run(*args, **kwargs)
 
             with (
-                patch.object(audition_mod, "_bicubic_upscale", side_effect=_tracked_bicubic),
+                patch.object(runner_mod, "_bicubic_upscale", side_effect=_tracked_runner_bicubic),
+                patch.object(audition_mod, "_bicubic_upscale", side_effect=_tracked_audition_bicubic),
                 patch.object(runner, "run", side_effect=_tracked_run),
             ):
                 report = run_model_vs_bicubic_audition(
@@ -713,7 +720,7 @@ class ModelAuditionTests(unittest.TestCase):
                     generate_html=False,
                 )
 
-            self.assertEqual(call_order, ["runner", "bicubic"])
+            self.assertEqual(call_order, ["runner", "runner_bicubic"])
             case = report["cases"][0]
             for key in ("candidate_path", "bicubic_path"):
                 meta = inspect_cached_generated_png(

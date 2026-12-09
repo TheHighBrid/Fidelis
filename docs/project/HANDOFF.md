@@ -1,5 +1,23 @@
 # Fresh-context handoff
 
+## Memmap-backed `RestorationRunner`, `MultiDiffusionTiler`, `compose_regions` & `audition.py` · 2026-12-08
+
+On `work/f13-memmap-runner-audition` (based on `origin/main` `7aa8d0c` / PR `#167`),
+[checkpoint](checkpoints/2026-12-08-memmap-runner-audition.md) records `TemporaryFile`-backed
+`np.memmap` array allocation (`alloc_array_buffer` / `copy_array_strips` in
+`fidelis/postprocess/regions.py`) above `16_000_000` px across `compose_regions`,
+`MultiDiffusionTiler.process` (`fidelis/engine/tiler.py`), strip-box `_bicubic_upscale` +
+`keep_base_4x` (`fidelis/engine/restoration_runner.py`), strip-streamed `.npy` checkpoint
+writes (`fidelis/engine/checkpoints.py`), and `result.base_4x` reuse in
+`fidelis/studio/audition.py` (`710/710` unittest, `149/149` pytest, all 7 shell suites,
+Node/diff checks; `23.04 MP` `RestorationRunner.run()` peak memory footprint `376.7 MiB`,
+and `run_model_vs_bicubic_audition` reduced from `1,313.1 MiB` on `085e2b5` to `957.3 MiB`,
+`-27.1%`). `MEL-66` (`F13`) stays `In Progress`; external `E2..E4` gates stay unchanged
+(`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07`
+SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid Clarity/Krea comparators,
+`F08`/`F15` physical mobile touch QA, `F13` 30-case blind ballots, `F16` dual-owner release
+signoff).
+
 ## `195.1 MP` `mac_keyhole_buttonhole` `RealeSR-general-v3` (`blend0.35`) diagnostic & `backlog.json` reconciliation · 2026-12-08
 
 On `work/f13-macro-keyhole-20261208` (based on clean `origin/main` `085e2b5` / PR `#166`),

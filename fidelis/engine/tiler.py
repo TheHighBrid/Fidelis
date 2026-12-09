@@ -12,6 +12,8 @@ import tempfile
 
 import numpy as np
 
+from fidelis.postprocess.regions import alloc_array_buffer
+
 _MEMMAP_PIXEL_THRESHOLD = 16_000_000
 _NORMALIZE_STRIP_ROWS = 256
 
@@ -142,7 +144,9 @@ class MultiDiffusionTiler:
         self,
         image: np.ndarray,
         tile_fn: Callable[[np.ndarray], np.ndarray],
-        progress_callback: Callable[[float], None] = None
+        progress_callback: Callable[[float], None] = None,
+        *,
+        out: np.ndarray | None = None,
     ) -> np.ndarray:
         """Execute closed-form MultiDiffusion weighted fusion across tiles.
 
@@ -171,6 +175,17 @@ class MultiDiffusionTiler:
         use_memmap = (out_h * out_w) > _MEMMAP_PIXEL_THRESHOLD
         canvas_shape = (out_h, out_w, channels)
         weights_shape = (out_h, out_w, 1)
+        target_dtype = np.dtype(np.uint8 if image.dtype == np.uint8 else np.float32)
+        target_out: np.ndarray | None = None
+        if out is not None:
+            if channels == 1 and image.ndim == 2 and out.shape == (out_h, out_w):
+                target_out = out[..., np.newaxis]
+            elif out.shape == canvas_shape:
+                target_out = out
+            else:
+                raise ValueError(f"out shape {out.shape} does not match expected {canvas_shape}")
+            if target_out.dtype != target_dtype or not target_out.flags.writeable:
+                raise ValueError(f"out must be a writable {target_dtype} array")
 
         if not use_memmap:
             global_canvas = np.zeros(canvas_shape, dtype=np.float32)
@@ -189,6 +204,8 @@ class MultiDiffusionTiler:
                 canvas_shape=canvas_shape,
                 out_dtype=image.dtype,
                 read_strip=lambda y0, y1: (global_canvas[y0:y1], global_weights[y0:y1]),
+                out=target_out,
+                memmap_threshold=_MEMMAP_PIXEL_THRESHOLD,
             )
         else:
             f32 = np.dtype(np.float32)
@@ -227,6 +244,8 @@ class MultiDiffusionTiler:
                     canvas_shape=canvas_shape,
                     out_dtype=image.dtype,
                     read_strip=_read_memmap_strip,
+                    out=target_out,
+                    memmap_threshold=_MEMMAP_PIXEL_THRESHOLD,
                 )
 
         if channels == 1 and output.ndim == 3 and output.shape[2] == 1:
@@ -312,10 +331,17 @@ class MultiDiffusionTiler:
         canvas_shape: tuple[int, int, int],
         out_dtype: np.dtype,
         read_strip: Callable[[int, int], tuple[np.ndarray, np.ndarray]],
+        out: np.ndarray | None = None,
+        memmap_threshold: int = _MEMMAP_PIXEL_THRESHOLD,
     ) -> np.ndarray:
         out_h = canvas_shape[0]
         is_uint8 = out_dtype == np.uint8
-        output = np.empty(canvas_shape, dtype=np.uint8 if is_uint8 else np.float32)
+        target_dtype = np.uint8 if is_uint8 else np.float32
+        output = (
+            out
+            if out is not None
+            else alloc_array_buffer(canvas_shape, target_dtype, memmap_threshold=memmap_threshold)
+        )
         half = np.float32(0.5)
         for y0 in range(0, out_h, _NORMALIZE_STRIP_ROWS):
             y1 = min(out_h, y0 + _NORMALIZE_STRIP_ROWS)

@@ -20,7 +20,13 @@ from PIL import Image
 
 from fidelis.engine.checkpoint_replay import CheckpointRestorationBackend
 from fidelis.eval.comparators import ComparatorOutput
-from fidelis.postprocess.regions import RegionBlend, compose_regions
+from fidelis.postprocess.regions import (
+    _MEMMAP_PIXEL_THRESHOLD,
+    RegionBlend,
+    alloc_array_buffer,
+    compose_regions,
+    copy_array_strips,
+)
 from fidelis.postprocess.roi_protection import (
     VALID_POLICIES,
     VALID_ROI_KINDS,
@@ -77,6 +83,7 @@ class RestorationResult:
     provenance: RestorationProvenance
     guard_receipt: dict[str, Any] | None
     drift_report: dict[str, Any] | None
+    base_4x: np.ndarray | None = None
 
 
 @runtime_checkable
@@ -134,11 +141,55 @@ def _enforce_exact_shape(
     return arr
 
 
-def _bicubic_upscale(source_rgb: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
-    return np.asarray(
-        Image.fromarray(source_rgb).resize((target_w, target_h), Image.Resampling.BICUBIC),
-        dtype=np.uint8,
-    )
+def _bicubic_upscale(
+    source_rgb: np.ndarray,
+    target_w: int,
+    target_h: int,
+    *,
+    memmap_threshold: int | None = None,
+) -> np.ndarray:
+    tw, th = int(target_w), int(target_h)
+    threshold = _MEMMAP_PIXEL_THRESHOLD if memmap_threshold is None else int(memmap_threshold)
+    if tw * th <= threshold:
+        with Image.fromarray(source_rgb) as src_img:
+            resized = src_img.resize((tw, th), Image.Resampling.BICUBIC)
+            try:
+                return np.asarray(resized, dtype=np.uint8)
+            finally:
+                resized.close()
+
+    out = alloc_array_buffer((th, tw, 3), np.uint8, memmap_threshold=threshold)
+    sh, sw = source_rgb.shape[:2]
+    with Image.fromarray(source_rgb) as src_img:
+        if th % sh == 0 and tw % sw == 0:
+            sy = th // sh
+            strip_rows = max(sy, (256 // sy) * sy)
+            for y0 in range(0, th, strip_rows):
+                y1 = min(th, y0 + strip_rows)
+                sy0 = y0 // sy
+                sy1 = sh if y1 == th else (y1 // sy)
+                strip_img = src_img.resize(
+                    (tw, y1 - y0),
+                    Image.Resampling.BICUBIC,
+                    box=(0.0, float(sy0), float(sw), float(sy1)),
+                )
+                try:
+                    out[y0:y1] = np.asarray(strip_img, dtype=np.uint8)
+                finally:
+                    strip_img.close()
+        else:
+            resized = src_img.resize((tw, th), Image.Resampling.BICUBIC)
+            try:
+                for y0 in range(0, th, 256):
+                    y1 = min(th, y0 + 256)
+                    crop_img = resized.crop((0, y0, tw, y1))
+                    try:
+                        out[y0:y1] = np.asarray(crop_img, dtype=np.uint8)
+                    finally:
+                        crop_img.close()
+            finally:
+                resized.close()
+    return out
 
 
 def _normalize_rois_for_guard(
@@ -230,7 +281,7 @@ class BicubicBaselineBackend:
         target_shape: tuple[int, int, int],
         case_id: str | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        out = _enforce_exact_shape(base_4x.copy(), target_shape, "bicubic_4x")
+        out = _enforce_exact_shape(copy_array_strips(base_4x), target_shape, "bicubic_4x")
         return out, {"resampling": "BICUBIC"}
 
 
@@ -885,6 +936,7 @@ class RestorationRunner:
         case_id: str | None = None,
         raw_checkpoint_callback: Callable[[Mapping[str, Any]], None] | None = None,
         include_drift_guard_mask: bool = True,
+        keep_base_4x: bool = False,
     ) -> RestorationResult:
         src = _validate_rgb_uint8(source_rgb, "source_rgb")
         if scale < 1:
@@ -950,7 +1002,7 @@ class RestorationRunner:
             )
             final_image = _enforce_exact_shape(guarded, target_shape, "guarded_output")
         else:
-            final_image = raw_candidate.copy()
+            final_image = copy_array_strips(raw_candidate)
 
         provenance = RestorationProvenance(
             model_id=self.backend.model_id,
@@ -968,6 +1020,7 @@ class RestorationRunner:
             provenance=provenance,
             guard_receipt=guard_receipt,
             drift_report=drift_report,
+            base_4x=base_4x if keep_base_4x else None,
         )
 
     def to_comparator_runner(
