@@ -890,6 +890,7 @@ def screen_internal_drift(
     shift_fail_px: float = 2.5,
     min_edge_coherence: float = 0.80,
     include_drift_guard_mask: bool = True,
+    include_block_screening: bool = True,
     lock_from_rois: bool = False,
 ) -> dict[str, Any]:
     """Screen aligned candidate/master passes for internal spatial drift and exact-lock violations."""
@@ -897,10 +898,18 @@ def screen_internal_drift(
     images, shape = _validate_drift_inputs(base, candidate, master, protected)
     height, width = shape
     norm_rois = validate_rois(rois, shape)
-    blocks = _screen_blocks(
-        images, norm_rois, settings,
-        include_drift_guard_mask=include_drift_guard_mask, lock_from_rois=lock_from_rois,
-    )
+    if include_block_screening:
+        blocks = _screen_blocks(
+            images, norm_rois, settings,
+            include_drift_guard_mask=include_drift_guard_mask, lock_from_rois=lock_from_rois,
+        )
+    else:
+        blocks = {
+            "blocks_evaluated": 0,
+            "blocks_flagged": 0,
+            "max_block_shift_px": 0.0,
+            "min_block_coherence": None,
+        }
     mismatches = _locked_mismatches(images, norm_rois, lock_from_rois=lock_from_rois)
     roi_reports = [_screen_roi(images, roi, norm_rois, settings) for roi in norm_rois]
     verdict = _overall_verdict(blocks, roi_reports, mismatches, images.master is not None, settings)
