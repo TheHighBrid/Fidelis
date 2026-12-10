@@ -672,9 +672,12 @@ class BoundedCompositionDriftTests(unittest.TestCase):
             bnd_drift = roi_protection.screen_internal_drift(
                 base, cand, rois=rois, master=master, include_drift_guard_mask=False
             )
-            bnd_flat = roi_protection.screen_internal_drift(
-                flat_base, flat_cand, rois=flat_rois, include_drift_guard_mask=False
-            )
+            with patch.object(
+                roi_protection, "_roi_cand_shift_means", side_effect=AssertionError("flat ROI must exit before shift mean enumeration")
+            ):
+                bnd_flat = roi_protection.screen_internal_drift(
+                    flat_base, flat_cand, rois=flat_rois, search_radius=512, include_drift_guard_mask=False
+                )
             self.assertEqual(bnd_drift, ref_drift)
             self.assertEqual(bnd_flat, ref_flat)
             # make_window is called only for block strips (block_size=32), never for full ROIs.
