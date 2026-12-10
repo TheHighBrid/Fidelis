@@ -338,6 +338,89 @@ class DetailMetricsTests(unittest.TestCase):
         self.assertEqual(full["reason"], "nonfinite_input")
         self.assertFalse(full["all_detail_gates_passed"])
 
+    def test_contour_excursion_single_pass_zero_plateau_and_active_row_parity(self) -> None:
+        from unittest.mock import patch
+
+        from fidelis.eval import texture_metrics
+
+        h, w = 96, 96
+        y_bic = np.full((h, w), 100.0, dtype=np.float32)
+        y_bic[10:20, 10:80] = 200.0
+        contour_band = np.zeros((h, w), dtype=bool)
+        # Only rows 8..22 are active in strip 0; rows 60..70 active in strip 2.
+        contour_band[8:22, 8:82] = True
+        contour_band[60:70, 20:60] = True
+
+        # Case 1: >95% zeros -> single pass, p95 == 0.0
+        y_cand_zero = y_bic.copy()
+        y_cand_zero[62:64, 30:35] = 110.0  # tiny overshoot (<5%)
+        ref_zero = texture_metrics._contour_excursion(y_cand_zero, y_bic, contour_band)
+        calls = 0
+        orig_strips = texture_metrics._excursion_strips
+
+        def _counting_strips(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return orig_strips(*args, **kwargs)
+
+        with (
+            patch.object(texture_metrics, "_STRIP_ROWS", 32),
+            patch.object(texture_metrics, "_MAX_PERCENTILE_SAMPLES", 64),
+            patch.object(texture_metrics, "_excursion_strips", side_effect=_counting_strips),
+        ):
+            bounded_zero = texture_metrics._contour_excursion(y_cand_zero, y_bic, contour_band)
+        self.assertEqual(calls, 1)
+        self.assertEqual(bounded_zero[1], 0.0)
+        for a, b in zip(bounded_zero, ref_zero):
+            self.assertAlmostEqual(a, b, places=5)
+
+        # Case 2: boundary k0 == zero_count - 1, k1 == zero_count (total=22 -> idx=19.95 -> k0=19, k1=20)
+        band_22 = np.zeros((h, w), dtype=bool)
+        band_22[60, 20:42] = True  # 22 pixels
+        y_cand_boundary = y_bic.copy()
+        y_cand_boundary[60, 40:42] = 107.5  # 20 zeros, 2 nonzeros -> zero_count=20
+        ref_b = texture_metrics._contour_excursion(y_cand_boundary, y_bic, band_22)
+        with (
+            patch.object(texture_metrics, "_STRIP_ROWS", 32),
+            patch.object(texture_metrics, "_MAX_PERCENTILE_SAMPLES", 8),
+        ):
+            got_b = texture_metrics._contour_excursion(y_cand_boundary, y_bic, band_22)
+            expected_lerp = texture_metrics._solve_single_percentile(
+                lambda: texture_metrics._excursion_strips(y_cand_boundary, y_bic, band_22),
+                22,
+                0.0,
+                7.5,
+                95.0,
+                8,
+            )
+        self.assertEqual(got_b[1], expected_lerp)
+        for a, b in zip(got_b, ref_b):
+            self.assertAlmostEqual(a, b, delta=1e-5)
+
+        # Case 3: dense overshoot (>5% nonzero) with sparse active rows and scoped ROIs
+        y_cand_dense = y_bic.copy()
+        y_cand_dense[8:22, 8:82] += np.linspace(0.0, 9.0, 14, dtype=np.float32)[:, None]
+        y_cand_dense[60:70, 20:60] += 3.5
+        ref_dense = texture_metrics._contour_excursion(y_cand_dense, y_bic, contour_band)
+        with (
+            patch.object(texture_metrics, "_STRIP_ROWS", 32),
+            patch.object(texture_metrics, "_MAX_PERCENTILE_SAMPLES", 64),
+        ):
+            bounded_dense = texture_metrics._contour_excursion(y_cand_dense, y_bic, contour_band)
+        for a, b in zip(bounded_dense, ref_dense):
+            self.assertAlmostEqual(a, b, places=5)
+
+        # Case 4: _populate_contour_band with ROI spanning only middle strips matches full-strip reference
+        cand_rgb = np.full((h, w, 3), 100, dtype=np.uint8)
+        bic_rgb = np.full((h, w, 3), 100, dtype=np.uint8)
+        bic_rgb[40:50, 30:60] = 200
+        cand_rgb[40:50, 30:60] = 205
+        roi = [{"id": "mid", "kind": "seam", "policy": "preserve", "rect": [25, 36, 40, 20]}]
+        ref_roi = measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=roi)
+        with patch.object(texture_metrics, "_STRIP_ROWS", 24):
+            strip_roi = measure_oversharpening_restraint(cand_rgb, bic_rgb, rois=roi)
+        self.assertEqual(strip_roi, ref_roi)
+
 
 if __name__ == "__main__":
     unittest.main()

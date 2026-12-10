@@ -1,5 +1,20 @@
 # Fresh-context handoff
 
+## Single-pass F3 contour excursion zero-plateau shortcut & active-row bounding · 2026-12-10
+
+On `work/f13-contour-excursion-fastpath` (based on `origin/main` `3ff81e2` / PR `#171`),
+[checkpoint](checkpoints/2026-12-10-f3-contour-excursion-fastpath.md) adds a single-pass
+`zero_count` / `min_pos` shortcut in `_contour_excursion`, active-row `[r0, r1)` bounding
+in `_excursion_strips`, and empty-strip skipping in `_dilate_contour_strips`
+(`fidelis/eval/texture_metrics.py`, `tests/test_detail_metrics.py`), avoiding 7+ redundant
+`cv2.dilate`/`cv2.erode` full-image scans when `contour_count > _MAX_PERCENTILE_SAMPLES`
+(`16.78 MP` probe `0.105 s` vs `0.261 s`, `2.49x` speedup, exact tuple equality; `713`
+unittest `OK (skipped=1)`, `149/149` pytest, all 7 shell suites, Node/diff checks). `MEL-66`
+(`F13`) remains `In Progress`; external `E2..E4` gates stay unchanged (`#134` split/slot
+reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU
+worker & commercial license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15`
+physical mobile touch QA, `F13` 30-case blind ballots, `F16` dual-owner release signoff).
+
 ## Zero-copy RGB single-case audition & sequential F3 luminance lifetimes · 2026-12-08
 
 On `work/f13-rgb-audition-charmeuse` (based on `origin/main` `9fadda8` / PR `#170`),
