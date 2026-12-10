@@ -1,17 +1,15 @@
-# Strip-bounded ROI drift screening & `_hardware_drift` guard-mask bypass · 2026-12-10
+# Strip-bounded ROI drift screening · 2026-12-10
 
-Parent task: `F13` / `MEL-66` (follow-up to PR `#173` `4c9616b`).  
-Base commit: `4c9616b` (`origin/main`, PR `#173`).  
+Parent task: `F13` / `MEL-66` (follow-up to PR `#175` `8ff09e7`).
+Base commit: `8ff09e7` (`origin/main`, PR `#175`).
 Branch: `work/f13-bounded-roi-drift`.
 
 ## 1. Changes made
 
-- **`fidelis/eval/material_metrics.py`**:
-  - Updated `_hardware_drift` to pass `include_drift_guard_mask=False` to `screen_internal_drift(...)`, eliminating an unused full-frame `float32` `drift_guard_mask` allocation whenever `hardware`/`seam` ROIs are evaluated.
 - **`fidelis/postprocess/roi_protection.py`**:
-  - Added `_ROI_SCREEN_STRIP_THRESHOLD = 1_000_000` and strip-wise `_screen_roi` helpers (`_roi_diffs_and_locks`, `_roi_coherence_strips`, `_roi_ref_mean_and_var`, `_roi_cand_shift_means`, `_roi_ssd_zero`, `_roi_patch_shift_strips`, `_measure_roi_strips`) bounded by `_DRIFT_STRIP_ROWS` (`256`), replacing full-ROI `int16` diff arrays, full-ROI `bool` lock masks, and full-ROI `make_window` (`ref_lum`/`cand_lum`/6 Sobel gradient planes) for ROIs above `1,000,000` px while preserving exact output parity and rejecting flat (`var_r < 18.0`) ROIs before enumerating shifted candidate means.
+  - Added `_ROI_SCREEN_STRIP_THRESHOLD = 1_000_000` and strip-wise `_screen_roi` helpers (`_roi_diffs_and_locks`, `_roi_coherence_strips`, `_roi_ref_mean_and_var`, `_accumulate_strip_cand_means`, `_roi_cand_shift_means`, `_roi_ssd_zero`, `_accumulate_strip_shift_ssd`, `_best_roi_shift`, `_roi_patch_shift_strips`, `_measure_roi_strips`) bounded by `_DRIFT_STRIP_ROWS` (`256`), replacing full-ROI `int16` diff arrays, full-ROI `bool` lock masks, and full-ROI `make_window` (`ref_lum`/`cand_lum`/6 Sobel gradient planes) for ROIs above `1,000,000` px while preserving exact output parity and rejecting flat (`var_r < 18.0`) ROIs before enumerating shifted candidate means.
 - **`tests/test_bounded_composition_drift.py`**:
-  - Added `test_bounded_screen_roi_and_hardware_drift_match_reference` verifying exact equality between strip-bounded `_screen_roi` (`_ROI_SCREEN_STRIP_THRESHOLD = 0`, `_DRIFT_STRIP_ROWS = 16`) and the unstriped reference across shifted, corner/edge-clipped, strip-spanning locked/unlocked, and flat ROIs, asserting zero full-ROI `make_window` calls and `include_drift_guard_mask=False` in `_hardware_drift`.
+  - Added `test_bounded_screen_roi_and_hardware_drift_match_reference` verifying exact equality between strip-bounded `_screen_roi` (`_ROI_SCREEN_STRIP_THRESHOLD = 0`, `_DRIFT_STRIP_ROWS = 16`) and the unstriped reference across shifted, corner/edge-clipped, strip-spanning locked/unlocked, and flat ROIs (with `search_radius=512` early exit before `_roi_cand_shift_means`), asserting zero full-ROI `make_window` calls and `include_drift_guard_mask=False` in `_hardware_drift`.
 
 ## 2. Measured memory impact
 
@@ -20,8 +18,8 @@ Branch: `work/f13-bounded-roi-drift`.
     - Baseline (`origin/main` `97068c7`): `23.87 s` real, `711,213,056` B (`678.3 MiB`) max RSS, `1,481,393,712` B (`1,412.8 MiB`) peak memory footprint, `0` swaps.
     - Bounded (`work/f13-bounded-roi-drift`): `22.47 s` real, `280,150,016` B (`267.2 MiB`) max RSS, **`313,099,032` B (`298.6 MiB`)** peak memory footprint (`-78.9%`, `0` swaps), exact output match (`PASS [0, 0] 1.0`).
   - End-to-end `measure_fabric_hardware_faithfulness(..., rois=[hardware 4096×4096])`:
-    - Baseline (`origin/main` `4c9616b` / PR `#173`): `16.60 s` real, `1,004,945,408` B (`958.4 MiB`) max RSS, `1,535,821,672` B (`1,464.7 MiB`) peak memory footprint, `0` swaps.
-    - Combined (`work/f13-bounded-roi-drift` on `4c9616b`): `16.51 s` real, `347,258,880` B (`331.2 MiB`) max RSS, **`340,247,536` B (`324.5 MiB`)** peak memory footprint (`-77.8%`, `0` swaps), exact output match (`True PASS 0.0`).
+    - Baseline (`origin/main` `8ff09e7` / PR `#175`): `2.80 s` real, `1,035,911,168` B (`987.9 MiB`) max RSS, `1,319,306,920` B (`1,258.2 MiB`) peak memory footprint, `0` swaps.
+    - Rebased (`work/f13-bounded-roi-drift` on `8ff09e7`): `2.22 s` real, `334,102,528` B (`318.6 MiB`) max RSS, **`307,463,128` B (`293.2 MiB`)** peak memory footprint (`-76.7%`, `0` swaps), exact output match (`True PASS 0.0`).
 
 ## 3. Known limits and next concrete action
 
