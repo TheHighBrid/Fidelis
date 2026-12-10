@@ -129,6 +129,7 @@ def validate_rois(
 
 _DRIFT_STRIP_ROWS = 256
 _EDGE_GUARD_MEM_THRESHOLD = 16_000_000
+_ROI_SCREEN_STRIP_THRESHOLD = 1_000_000
 
 
 def _roi_lock_masks_strip(norm_rois, y0: int, y1: int, width: int) -> tuple[np.ndarray, np.ndarray]:
@@ -820,20 +821,147 @@ def _roi_status(expected_locked, master_diff, shift, coherence, texture_allowed,
     return "LOCKED_EXACT" if expected_locked and master_diff == 0 else "PASS"
 
 
+def _roi_diffs_and_locks(images, norm_rois, x: int, y: int, w: int, h: int) -> tuple[bool, int, float, int | None]:
+    cand_max_diff = 0
+    cand_sum_diff = 0
+    any_locked = False
+    has_master = images.master is not None
+    locked_master_max = 0
+    all_master_max = 0
+    for y0 in range(y, y + h, _DRIFT_STRIP_ROWS):
+        y1 = min(y + h, y0 + _DRIFT_STRIP_ROWS)
+        base_s = images.base[y0:y1, x:x + w].astype(np.int16)
+        cand_diff_s = np.abs(images.candidate[y0:y1, x:x + w].astype(np.int16) - base_s)
+        cand_max_diff = max(cand_max_diff, int(cand_diff_s.max()))
+        cand_sum_diff += int(np.sum(cand_diff_s, dtype=np.int64))
+        locked_s = _roi_locked_box(norm_rois, x, y0, w, y1 - y0)
+        strip_locked = bool(np.any(locked_s))
+        any_locked = any_locked or strip_locked
+        if has_master:
+            diff_s = np.abs(images.master[y0:y1, x:x + w].astype(np.int16) - base_s)
+            all_master_max = max(all_master_max, int(diff_s.max()))
+            if strip_locked:
+                locked_master_max = max(locked_master_max, int(diff_s[locked_s].max()))
+    master_diff = (locked_master_max if any_locked else all_master_max) if has_master else None
+    cand_mean_diff = float(cand_sum_diff / (w * h * 3))
+    return any_locked, cand_max_diff, cand_mean_diff, master_diff
+
+
+def _roi_coherence_strips(images, x: int, y: int, w: int, h: int, search_radius: int) -> float | None:
+    height, width = images.base.shape[:2]
+    pad = search_radius + 1
+    sy0, sy1 = max(0, y - pad), min(height, y + h + pad)
+    sx0, sx1 = max(0, x - pad), min(width, x + w + pad)
+    coh_sum = 0.0
+    coh_count = 0
+    for y0 in range(y, y + h, _DRIFT_STRIP_ROWS):
+        y1 = min(y + h, y0 + _DRIFT_STRIP_ROWS)
+        wy0, wy1 = max(sy0, y0 - 1), min(sy1, y1 + 1)
+        gx_r, gy_r, mag_r = _gradients(_luminance(images.base[wy0:wy1, sx0:sx1]))
+        gx_c, gy_c, mag_c = _gradients(_luminance(images.candidate[wy0:wy1, sx0:sx1]))
+        sl = np.s_[y0 - wy0:y1 - wy0, x - sx0:x + w - sx0]
+        edge_mask = mag_r[sl] > 15.0
+        if np.any(edge_mask):
+            dot = gx_r[sl][edge_mask] * gx_c[sl][edge_mask] + gy_r[sl][edge_mask] * gy_c[sl][edge_mask]
+            denom = mag_r[sl][edge_mask] * mag_c[sl][edge_mask] + 1e-6
+            coh_sum += float(np.sum(np.clip(dot / denom, 0.0, 1.0), dtype=np.float64))
+            coh_count += int(np.count_nonzero(edge_mask))
+    return float(coh_sum / coh_count) if coh_count > 0 else None
+
+
+def _roi_cand_shift_means(images, x: int, y: int, w: int, h: int, dy_min: int, dy_max: int, dx_min: int, dx_max: int):
+    total_px = float(w * h)
+    sum_c = {(dy, dx): 0.0 for dy in range(dy_min, dy_max + 1) for dx in range(dx_min, dx_max + 1)}
+    span_w = w + dx_max - dx_min
+    for cy0 in range(y + dy_min, y + h + dy_max, _DRIFT_STRIP_ROWS):
+        cy1 = min(y + h + dy_max, cy0 + _DRIFT_STRIP_ROWS)
+        cand_s = _luminance(images.candidate[cy0:cy1, x + dx_min:x + w + dx_max])
+        row_prefix = np.zeros((cy1 - cy0, span_w + 1), dtype=np.float64)
+        np.cumsum(cand_s, axis=1, dtype=np.float64, out=row_prefix[:, 1:])
+        for dx in range(dx_min, dx_max + 1):
+            c_start = dx - dx_min
+            row_sums = row_prefix[:, c_start + w] - row_prefix[:, c_start]
+            for dy in range(dy_min, dy_max + 1):
+                ov0, ov1 = max(cy0, y + dy), min(cy1, y + h + dy)
+                if ov0 < ov1:
+                    sum_c[(dy, dx)] += float(np.sum(row_sums[ov0 - cy0:ov1 - cy0], dtype=np.float64))
+    return {key: val / total_px for key, val in sum_c.items()}
+
+
+def _roi_patch_shift_strips(images, x: int, y: int, w: int, h: int, search_radius: int) -> tuple[int, int, float]:
+    height, width = images.base.shape[:2]
+    total_px = float(w * h)
+    sum_r = 0.0
+    for y0 in range(y, y + h, _DRIFT_STRIP_ROWS):
+        y1 = min(y + h, y0 + _DRIFT_STRIP_ROWS)
+        sum_r += float(np.sum(_luminance(images.base[y0:y1, x:x + w]), dtype=np.float64))
+    mean_r = np.float32(sum_r / total_px)
+
+    dy_min, dy_max = max(-search_radius, -y), min(search_radius, height - (y + h))
+    dx_min, dx_max = max(-search_radius, -x), min(search_radius, width - (x + w))
+    mean_c = _roi_cand_shift_means(images, x, y, w, h, dy_min, dy_max, dx_min, dx_max)
+
+    var_r_sum = 0.0
+    ssd_zero_sum = 0.0
+    mean_c0 = np.float32(mean_c[(0, 0)])
+    for y0 in range(y, y + h, _DRIFT_STRIP_ROWS):
+        y1 = min(y + h, y0 + _DRIFT_STRIP_ROWS)
+        pr_zm_s = _luminance(images.base[y0:y1, x:x + w]) - mean_r
+        var_r_sum += float(np.sum(pr_zm_s * pr_zm_s, dtype=np.float64))
+        pc0_zm_s = _luminance(images.candidate[y0:y1, x:x + w]) - mean_c0
+        diff0_s = pr_zm_s - pc0_zm_s
+        ssd_zero_sum += float(np.sum(diff0_s * diff0_s, dtype=np.float64))
+    if (var_r_sum / total_px) < 18.0:
+        return 0, 0, 0.0
+    ssd_zero = ssd_zero_sum / total_px
+
+    ssd_sums = {(dy, dx): 0.0 for dy in range(dy_min, dy_max + 1) for dx in range(dx_min, dx_max + 1) if not (dx == 0 and dy == 0)}
+    for y0 in range(y, y + h, _DRIFT_STRIP_ROWS):
+        y1 = min(y + h, y0 + _DRIFT_STRIP_ROWS)
+        pr_zm_s = _luminance(images.base[y0:y1, x:x + w]) - mean_r
+        cand_pad_s = _luminance(images.candidate[y0 + dy_min:y1 + dy_max, x + dx_min:x + w + dx_max])
+        strip_h = y1 - y0
+        for dy in range(dy_min, dy_max + 1):
+            oy0 = dy - dy_min
+            for dx in range(dx_min, dx_max + 1):
+                if dx == 0 and dy == 0:
+                    continue
+                ox0 = dx - dx_min
+                pc_zm_s = cand_pad_s[oy0:oy0 + strip_h, ox0:ox0 + w] - np.float32(mean_c[(dy, dx)])
+                diff_s = pr_zm_s - pc_zm_s
+                ssd_sums[(dy, dx)] += float(np.sum(diff_s * diff_s, dtype=np.float64))
+
+    best_dx, best_dy, best_ssd = 0, 0, ssd_zero
+    for dy in range(dy_min, dy_max + 1):
+        for dx in range(dx_min, dx_max + 1):
+            if dx == 0 and dy == 0:
+                continue
+            ssd = ssd_sums[(dy, dx)] / total_px
+            if ssd < best_ssd:
+                best_ssd = ssd
+                best_dx, best_dy = dx, dy
+    if best_ssd > ssd_zero * 0.80 or (ssd_zero - best_ssd) < 4.0:
+        return 0, 0, 0.0
+    return best_dx, best_dy, float(1.0 - (best_ssd / max(ssd_zero, 1e-6)))
+
+
+def _measure_roi_strips(images, x: int, y: int, w: int, h: int, search_radius: int) -> tuple[int, int, float, float | None]:
+    dx, dy, improvement = _roi_patch_shift_strips(images, x, y, w, h, search_radius)
+    coherence = _roi_coherence_strips(images, x, y, w, h, search_radius)
+    return dx, dy, improvement, coherence
+
+
 def _screen_roi(images, roi, norm_rois, settings):
     x, y, w, h = roi["rect"]
-    area = np.s_[y:y + h, x:x + w]
-    window = images.make_window(y, x, y + h, x + w, settings.search_radius)
-    dx, dy, improvement, coherence = window.measure((y, x, y + h, x + w), settings.search_radius)
+    if w * h <= _ROI_SCREEN_STRIP_THRESHOLD:
+        window = images.make_window(y, x, y + h, x + w, settings.search_radius)
+        dx, dy, improvement, coherence = window.measure((y, x, y + h, x + w), settings.search_radius)
+    else:
+        dx, dy, improvement, coherence = _measure_roi_strips(images, x, y, w, h, settings.search_radius)
     shift = round(float(np.hypot(dx, dy)), 3)
-    base = images.base[area].astype(np.int16)
-    candidate_diff = np.abs(images.candidate[area].astype(np.int16) - base)
-    locked = _roi_locked_box(norm_rois, x, y, w, h)
-    expected_locked = bool(np.any(locked))
-    master_diff = None
-    if images.master is not None:
-        diff = np.abs(images.master[area].astype(np.int16) - base)
-        master_diff = int(diff[locked].max()) if expected_locked else int(diff.max())
+    expected_locked, cand_max_diff, cand_mean_diff, master_diff = _roi_diffs_and_locks(
+        images, norm_rois, x, y, w, h
+    )
     texture_allowed = (
         roi["policy"] == "texture_allowed" and roi["override"] != "lock"
     ) or roi["override"] == "unlock"
@@ -844,8 +972,8 @@ def _screen_roi(images, roi, norm_rois, settings):
         "expected_locked": expected_locked, "status": status, "candidate_shift_px": shift,
         "candidate_shift_vec": [dx, dy], "candidate_shift_improvement": round(improvement, 3),
         "candidate_edge_coherence": round(coherence, 4) if coherence is not None else None,
-        "candidate_max_abs_diff": int(candidate_diff.max()),
-        "candidate_mean_abs_diff": round(float(candidate_diff.mean()), 3),
+        "candidate_max_abs_diff": cand_max_diff,
+        "candidate_mean_abs_diff": round(cand_mean_diff, 3),
         "master_max_abs_diff": master_diff,
     }
 
