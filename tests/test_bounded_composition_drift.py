@@ -499,6 +499,67 @@ class BoundedCompositionDriftTests(unittest.TestCase):
                 base, rois, existing_protected=np.full((h, w), 1.5, dtype=np.float32)
             )
 
+    def test_bounded_hardware_overshoot_and_locked_mismatches_match_reference(self) -> None:
+        rng = np.random.default_rng(136)
+        h, w = 80, 64
+        bic = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        cand = np.clip(bic.astype(np.int16) + rng.integers(-12, 13, (h, w, 3)), 0, 255).astype(np.uint8)
+
+        # Verify strip-wise _hardware_roi_overshoot matches full-ROI cv2.dilate/erode across ROI borders.
+        kernel5 = np.ones((5, 5), np.uint8)
+        rects = ([0, 0, w, h], [5, 7, 45, 58], [w - 12, h - 14, 12, 14])
+        for rx, ry, rw, rh in rects:
+            px0, py0 = max(0, rx - 2), max(0, ry - 2)
+            px1, py1 = min(w, rx + rw + 2), min(h, ry + rh + 2)
+            yc_roi = (
+                0.2126 * cand[ry:ry + rh, rx:rx + rw, 0].astype(np.float32)
+                + 0.7152 * cand[ry:ry + rh, rx:rx + rw, 1].astype(np.float32)
+                + 0.0722 * cand[ry:ry + rh, rx:rx + rw, 2].astype(np.float32)
+            )
+            yb_pad = (
+                0.2126 * bic[py0:py1, px0:px1, 0].astype(np.float32)
+                + 0.7152 * bic[py0:py1, px0:px1, 1].astype(np.float32)
+                + 0.0722 * bic[py0:py1, px0:px1, 2].astype(np.float32)
+            )
+            ix0, iy0 = rx - px0, ry - py0
+            lmax = cv2.dilate(yb_pad, kernel5)[iy0:iy0 + rh, ix0:ix0 + rw]
+            lmin = cv2.erode(yb_pad, kernel5)[iy0:iy0 + rh, ix0:ix0 + rw]
+            over = np.maximum(np.float32(0.0), yc_roi - lmax)
+            under = np.maximum(np.float32(0.0), lmin - yc_roi)
+            ref_max = float(max(over.max(), under.max()))
+            ref_frac = float(np.mean(np.maximum(over, under) > 4.0))
+
+            with patch.object(material_metrics, "_STRIP_ROWS", 16):
+                got_max, got_frac = material_metrics._hardware_roi_overshoot(
+                    [rx, ry, rw, rh], cand, bic, kernel5
+                )
+            self.assertEqual(got_max, ref_max)
+            self.assertEqual(got_frac, ref_frac)
+
+        # Verify _locked_mismatches_without_rois avoids full-frame float32 copy and matches reference.
+        prot_u8 = (rng.uniform(0.0, 1.0, (h, w)) > 0.7).astype(np.uint8)
+        master = bic.copy()
+        master[prot_u8 == 1] = cand[prot_u8 == 1]
+        expected_mismatches = int(np.sum(np.any(master[prot_u8 == 1] != bic[prot_u8 == 1], axis=-1)))
+        real_asarray = np.asarray
+        full_f32_calls: list[tuple[tuple[int, ...], np.dtype]] = []
+
+        def _spy_asarray(a, dtype=None, *args, **kwargs):
+            res = real_asarray(a, dtype=dtype, *args, **kwargs)
+            if dtype is not None and np.dtype(dtype) == np.float32 and res.shape == (h, w):
+                full_f32_calls.append((res.shape, res.dtype))
+            return res
+
+        with (
+            patch.object(material_metrics, "_STRIP_ROWS", 16),
+            patch.object(material_metrics.np, "asarray", side_effect=_spy_asarray),
+        ):
+            got_mismatches = material_metrics._locked_mismatches_without_rois(
+                bic, cand, prot_u8, master
+            )
+        self.assertEqual(got_mismatches, expected_mismatches)
+        self.assertEqual(full_f32_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
