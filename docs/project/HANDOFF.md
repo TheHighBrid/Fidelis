@@ -1,8 +1,24 @@
 # Fresh-context handoff
 
+## Strip-bounded ROI drift screening · 2026-12-10
+
+On `work/f13-bounded-roi-drift` (rebased onto `origin/main` `8ff09e7` / PR `#175`),
+[checkpoint](checkpoints/2026-12-10-bounded-roi-drift-screening.md) strip-bounds
+`_screen_roi` (`fidelis/postprocess/roi_protection.py`,
+`_ROI_SCREEN_STRIP_THRESHOLD = 1_000_000`) via `_roi_diffs_and_locks`,
+`_roi_coherence_strips`, `_roi_ref_mean_and_var` (rejecting flat ROIs before
+enumerating candidate shifts), and `_roi_patch_shift_strips`
+(`tests/test_bounded_composition_drift.py`; `16.78 MP` full-frame `hardware` ROI
+`measure_fabric_hardware_faithfulness` peak memory footprint `293.2 MiB` vs `1,258.2 MiB`
+on `8ff09e7`, `-76.7%`, `0` swaps). `MEL-66` (`F13`) remains `In Progress`; external
+`E2..E4` gates stay unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60`
+corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial license clearance,
+`F12` paid Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13`
+30-case blind ballots, `F16` dual-owner release signoff).
+
 ## ROI-only F4 drift screening & single-case audition metric deduplication · 2026-12-10
 
-On `work/f13-f4-roi-drift-fastpath` (based on `origin/main` `4c9616b` / PR `#173`),
+On `work/f13-f4-roi-drift-fastpath` (merged PR `#175` `8ff09e7`),
 [checkpoint](checkpoints/2026-12-10-f4-roi-drift-and-audition-dedup.md) adds
 `include_block_screening: bool = True` to `screen_internal_drift`
 (`fidelis/postprocess/roi_protection.py`), passes `include_drift_guard_mask=False,
