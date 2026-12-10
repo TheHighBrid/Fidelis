@@ -531,6 +531,37 @@ def _roi_scope_strip(
     return strip
 
 
+def _dilate_contour_strips(
+    mag_ref: np.ndarray,
+    contour_band: np.ndarray,
+    scope_rects: Sequence[Sequence[int]] | None,
+    edge_thresh: float,
+) -> int:
+    h, w = mag_ref.shape
+    kernel5 = np.ones((5, 5), np.uint8)
+    contour_count = 0
+    for y0 in range(0, h, _STRIP_ROWS):
+        y1 = min(h, y0 + _STRIP_ROWS)
+        roi_s = _roi_scope_strip(y0, y1, w, scope_rects)
+        if roi_s is not None and not np.any(roi_s):
+            contour_band[y0:y1] = False
+            continue
+        sy0 = max(0, y0 - _SOBEL_MORPHO_PAD)
+        sy1 = min(h, y1 + _SOBEL_MORPHO_PAD)
+        core_pad = np.asarray(mag_ref[sy0:sy1], dtype=np.float32) >= edge_thresh
+        if scope_rects is not None:
+            core_pad &= _roi_scope_strip(sy0, sy1, w, scope_rects)
+        if not np.any(core_pad):
+            contour_band[y0:y1] = False
+            continue
+        dil_s = cv2.dilate(core_pad.astype(np.uint8), kernel5, iterations=1)[y0 - sy0:y1 - sy0] > 0
+        if roi_s is not None:
+            dil_s &= roi_s
+        contour_band[y0:y1] = dil_s
+        contour_count += int(np.count_nonzero(dil_s))
+    return contour_count
+
+
 def _populate_contour_band(
     y_bic: np.ndarray,
     contour_band: np.ndarray,
@@ -539,7 +570,6 @@ def _populate_contour_band(
     h, w = y_bic.shape
     norm_rois = _normalize_rois_to_target(rois, (h, w), roi_space="target")
     scope_rects = [r["rect"] for r in norm_rois] if norm_rois else None
-    kernel5 = np.ones((5, 5), np.uint8)
     with _float32_plane((h, w)) as mag_ref:
         _fill_sobel_magnitude(y_bic, mag_ref)
 
@@ -565,8 +595,8 @@ def _populate_contour_band(
             if np.any(core_s):
                 any_core = True
                 break
-        contour_count = 0
         if not any_core:
+            contour_count = 0
             for y0 in range(0, h, _STRIP_ROWS):
                 y1 = min(h, y0 + _STRIP_ROWS)
                 roi_s = _roi_scope_strip(y0, y1, w, scope_rects)
@@ -574,19 +604,7 @@ def _populate_contour_band(
                 contour_band[y0:y1] = fill_s
                 contour_count += int(np.count_nonzero(fill_s))
             return contour_count
-        for y0 in range(0, h, _STRIP_ROWS):
-            y1 = min(h, y0 + _STRIP_ROWS)
-            sy0 = max(0, y0 - _SOBEL_MORPHO_PAD)
-            sy1 = min(h, y1 + _SOBEL_MORPHO_PAD)
-            core_pad = np.asarray(mag_ref[sy0:sy1], dtype=np.float32) >= edge_thresh
-            if scope_rects is not None:
-                core_pad &= _roi_scope_strip(sy0, sy1, w, scope_rects)
-            dil_s = cv2.dilate(core_pad.astype(np.uint8), kernel5, iterations=1)[y0 - sy0:y1 - sy0] > 0
-            if scope_rects is not None:
-                dil_s &= _roi_scope_strip(y0, y1, w, scope_rects)
-            contour_band[y0:y1] = dil_s
-            contour_count += int(np.count_nonzero(dil_s))
-        return contour_count
+        return _dilate_contour_strips(mag_ref, contour_band, scope_rects, edge_thresh)
 
 
 def _excursion_strips(
@@ -597,33 +615,68 @@ def _excursion_strips(
     for y0 in range(0, height, _STRIP_ROWS):
         y1 = min(height, y0 + _STRIP_ROWS)
         m_s = contour_band[y0:y1]
-        if not np.any(m_s):
+        active_rows = np.flatnonzero(np.any(m_s, axis=1))
+        if active_rows.size == 0:
             continue
-        sy0 = max(0, y0 - _SOBEL_MORPHO_PAD)
-        sy1 = min(height, y1 + _SOBEL_MORPHO_PAD)
+        r0, r1 = int(active_rows[0]), int(active_rows[-1]) + 1
+        sy0 = max(0, y0 + r0 - _SOBEL_MORPHO_PAD)
+        sy1 = min(height, y0 + r1 + _SOBEL_MORPHO_PAD)
         yb_pad = np.asarray(y_bic[sy0:sy1], dtype=np.float32)
-        sl = slice(y0 - sy0, y1 - sy0)
+        sl = slice(y0 + r0 - sy0, y0 + r1 - sy0)
         lmax_s = cv2.dilate(yb_pad, kernel5)[sl]
         lmin_s = cv2.erode(yb_pad, kernel5)[sl]
-        yc_s = np.asarray(y_cand[y0:y1], dtype=np.float32)
+        yc_s = np.asarray(y_cand[y0 + r0:y0 + r1], dtype=np.float32)
         exc_s = np.maximum(np.float32(0.0), yc_s - lmax_s) + np.maximum(np.float32(0.0), lmin_s - yc_s)
-        yield exc_s[m_s]
+        yield exc_s[m_s[r0:r1]]
+
+
+def _contour_excursion_bounded(
+    y_cand: np.ndarray,
+    y_bic: np.ndarray,
+    contour_band: np.ndarray,
+    stats: tuple[int, int, int, float, np.float32 | None, float, float],
+    limit: int,
+) -> tuple[float, float, float]:
+    total, zero_count, gt2_count, sum_exc, min_pos, lo_val, hi_val = stats
+    overshoot_mean = float(sum_exc / total)
+    overshoot_frac = float(gt2_count / total)
+    idx = float(np.true_divide(95.0, 100.0)) * (total - 1)
+    k0, k1 = int(np.floor(idx)), int(np.ceil(idx))
+    if zero_count > k1:
+        return overshoot_mean, 0.0, overshoot_frac
+    if k0 == zero_count - 1 and k1 == zero_count and min_pos is not None:
+        return overshoot_mean, _percentile_lerp_f32(np.float32(0.0), min_pos, idx), overshoot_frac
+    if min_pos is not None and float(min_pos) == hi_val:
+        return overshoot_mean, float(min_pos), overshoot_frac
+    p95 = _solve_single_percentile(
+        lambda: _excursion_strips(y_cand, y_bic, contour_band),
+        total,
+        float(min_pos) if min_pos is not None else lo_val,
+        hi_val,
+        95.0,
+        limit,
+    )
+    return overshoot_mean, p95, overshoot_frac
 
 
 def _contour_excursion(y_cand: np.ndarray, y_bic: np.ndarray, contour_band: np.ndarray) -> tuple[float, float, float]:
     limit = max(1, int(_MAX_PERCENTILE_SAMPLES))
     chunks: list[np.ndarray] | None = []
-    total = 0
-    lo_val = float("inf")
-    hi_val = float("-inf")
+    total = zero_count = gt2_count = 0
+    lo_val, hi_val = float("inf"), float("-inf")
+    min_pos: np.float32 | None = None
     sum_exc = 0.0
-    gt2_count = 0
     for exc_s in _excursion_strips(y_cand, y_bic, contour_band):
         if exc_s.size == 0:
             continue
         total += int(exc_s.size)
         lo_val = min(lo_val, float(exc_s.min()))
         hi_val = max(hi_val, float(exc_s.max()))
+        zero_count += int(np.count_nonzero(exc_s == 0.0))
+        pos = exc_s[exc_s > 0.0]
+        if pos.size:
+            s_min_pos = np.float32(pos.min())
+            min_pos = s_min_pos if min_pos is None or s_min_pos < min_pos else min_pos
         sum_exc += float(np.sum(exc_s, dtype=np.float64))
         gt2_count += int(np.count_nonzero(exc_s > 2.0))
         if chunks is not None:
@@ -637,17 +690,8 @@ def _contour_excursion(y_cand: np.ndarray, y_bic: np.ndarray, contour_band: np.n
     if chunks is not None:
         band_exc = np.concatenate(chunks)
         return float(np.mean(band_exc)), float(np.percentile(band_exc, 95)), float(np.mean(band_exc > 2.0))
-    overshoot_mean = float(sum_exc / total)
-    overshoot_frac = float(gt2_count / total)
-    overshoot_p95 = _solve_single_percentile(
-        lambda: _excursion_strips(y_cand, y_bic, contour_band),
-        total,
-        lo_val,
-        hi_val,
-        95.0,
-        limit,
-    )
-    return overshoot_mean, overshoot_p95, overshoot_frac
+    stats = (total, zero_count, gt2_count, sum_exc, min_pos, lo_val, hi_val)
+    return _contour_excursion_bounded(y_cand, y_bic, contour_band, stats, limit)
 
 
 def _contour_frequency_ratios(candidate: Mapping[str, float], baseline: Mapping[str, float]) -> tuple[float, float]:
