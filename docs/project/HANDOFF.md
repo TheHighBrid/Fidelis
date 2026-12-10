@@ -1,5 +1,19 @@
 # Fresh-context handoff
 
+## Strip-bounded F4 hardware overshoot & locked-mismatch evaluation · 2026-12-10
+
+On `work/f13-bounded-material-hardware-metrics` (based on `origin/main` `97068c7` / PR `#172`),
+[checkpoint](checkpoints/2026-12-10-bounded-material-hardware-metrics.md) replaces full-ROI
+`_bt709_luminance` / `cv2.dilate` / `cv2.erode` / `float64` overshoot allocations in
+`_hardware_report` (`fidelis/eval/material_metrics.py`) with 256-row strip-padded
+`_hardware_roi_overshoot` and moves `protected` `float32` conversion in
+`_locked_mismatches_without_rois` inside the `_STRIP_ROWS` loop (`tests/test_bounded_composition_drift.py`;
+`16.78 MP` peak memory footprint `217.7 MiB` vs `655.8 MiB`, `-66.8%`, `0` swaps).
+`MEL-66` (`F13`) remains `In Progress`; external `E2..E4` gates stay unchanged (`#134`
+split/slot reconciliation, `mel_032` + `14/60` corpus slots, `F05`/`F06`/`F07` SDXL ComfyUI
+GPU worker & commercial license clearance, `F12` paid Clarity/Krea comparators, `F08`/`F15`
+physical mobile touch QA, `F13` 30-case blind ballots, `F16` dual-owner release signoff).
+
 ## Single-pass F3 contour excursion zero-plateau shortcut & active-row bounding · 2026-12-10
 
 On `work/f13-contour-excursion-fastpath` (based on `origin/main` `3ff81e2` / PR `#171`),

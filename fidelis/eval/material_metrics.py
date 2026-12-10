@@ -13,7 +13,6 @@ from fidelis.eval.texture_metrics import (
     _SPECTRAL_MEMORY_THRESHOLD,
     _STRIP_ROWS,
     _all_finite,
-    _bt709_luminance,
     _fft_power_spectrum,
     _fill_bt709_luminance,
     _float32_plane,
@@ -207,18 +206,18 @@ def _locked_mismatches_without_rois(bicubic_rgb, candidate_rgb, protected, maste
     h, w = bicubic_rgb.shape[:2]
     locked_mismatches = 0
     if protected is not None:
-        prot_arr = np.asarray(protected, dtype=np.float32)
+        prot_arr = np.asarray(protected)
         if prot_arr.shape[:2] == (h, w):
             check_rgb = candidate_rgb
             if master_rgb is not None:
-                for y0 in range(0, h, 256):
-                    y1 = min(h, y0 + 256)
+                for y0 in range(0, h, _STRIP_ROWS):
+                    y1 = min(h, y0 + _STRIP_ROWS)
                     if not np.array_equal(master_rgb[y0:y1], bicubic_rgb[y0:y1]):
                         check_rgb = master_rgb
                         break
-            for y0 in range(0, h, 256):
-                y1 = min(h, y0 + 256)
-                row_locked = prot_arr[y0:y1] == 1.0
+            for y0 in range(0, h, _STRIP_ROWS):
+                y1 = min(h, y0 + _STRIP_ROWS)
+                row_locked = np.asarray(prot_arr[y0:y1], dtype=np.float32) == 1.0
                 if np.any(row_locked):
                     locked_mismatches += int(
                         np.sum(np.any(check_rgb[y0:y1][row_locked] != bicubic_rgb[y0:y1][row_locked], axis=-1))
@@ -227,21 +226,33 @@ def _locked_mismatches_without_rois(bicubic_rgb, candidate_rgb, protected, maste
     return locked_mismatches
 
 
-def _hardware_report(r, drep, candidate_rgb, bicubic_rgb, kernel5, locked_mismatches):
+def _hardware_roi_overshoot(rect, candidate_rgb, bicubic_rgb, kernel5):
     h, w = bicubic_rgb.shape[:2]
-    rx, ry, rw, rh = r["rect"]
-    yc_roi = _bt709_luminance(candidate_rgb[ry:ry + rh, rx:rx + rw])
-    px0, py0 = max(0, rx - 2), max(0, ry - 2)
-    px1, py1 = min(w, rx + rw + 2), min(h, ry + rh + 2)
-    y_bic_pad = _bt709_luminance(bicubic_rgb[py0:py1, px0:px1])
-    ix0, iy0 = rx - px0, ry - py0
-    lmax_roi = cv2.dilate(y_bic_pad, kernel5)[iy0:iy0 + rh, ix0:ix0 + rw]
-    lmin_roi = cv2.erode(y_bic_pad, kernel5)[iy0:iy0 + rh, ix0:ix0 + rw]
+    rx, ry, rw, rh = rect
+    px0, px1 = max(0, rx - 2), min(w, rx + rw + 2)
+    ix0 = rx - px0
+    max_over = 0.0
+    gt4_count = 0
+    for y0 in range(0, rh, _STRIP_ROWS):
+        y1 = min(rh, y0 + _STRIP_ROWS)
+        abs_y0, abs_y1 = ry + y0, ry + y1
+        sy0, sy1 = max(0, abs_y0 - 2), min(h, abs_y1 + 2)
+        yb_pad_s = np.empty((sy1 - sy0, px1 - px0), dtype=np.float32)
+        _fill_bt709_luminance(bicubic_rgb[sy0:sy1, px0:px1], yb_pad_s)
+        iy0 = abs_y0 - sy0
+        lmax_s = cv2.dilate(yb_pad_s, kernel5)[iy0:iy0 + (y1 - y0), ix0:ix0 + rw]
+        lmin_s = cv2.erode(yb_pad_s, kernel5)[iy0:iy0 + (y1 - y0), ix0:ix0 + rw]
+        yc_s = np.empty((y1 - y0, rw), dtype=np.float32)
+        _fill_bt709_luminance(candidate_rgb[abs_y0:abs_y1, rx:rx + rw], yc_s)
+        overshoot_s = np.maximum(np.float32(0.0), yc_s - lmax_s)
+        undershoot_s = np.maximum(np.float32(0.0), lmin_s - yc_s)
+        max_over = max(max_over, float(overshoot_s.max()), float(undershoot_s.max()))
+        gt4_count += int(np.count_nonzero(np.maximum(overshoot_s, undershoot_s) > 4.0))
+    return max_over, float(gt4_count / (rw * rh))
 
-    overshoot = np.maximum(0.0, yc_roi - lmax_roi)
-    undershoot = np.maximum(0.0, lmin_roi - yc_roi)
-    max_over = float(max(overshoot.max(), undershoot.max()))
-    over_frac = float(np.mean(np.maximum(overshoot, undershoot) > 4.0))
+
+def _hardware_report(r, drep, candidate_rgb, bicubic_rgb, kernel5, locked_mismatches):
+    max_over, over_frac = _hardware_roi_overshoot(r["rect"], candidate_rgb, bicubic_rgb, kernel5)
 
     coh = drep["candidate_edge_coherence"]
     shift_px = float(drep["candidate_shift_px"])
