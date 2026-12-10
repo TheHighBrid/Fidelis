@@ -544,10 +544,18 @@ def _run_single_case_audition(
         rois=target_rois,
         roi_space="target",
         input_color_order="rgb",
+        scale_matched_metrics=detail_metrics,
     )
 
     from fidelis.eval.detail_metrics import measure_oversharpening_restraint
-    raw_os = measure_oversharpening_restraint(cand, bicubic_rgb, rois=target_rois)
+    if (
+        not apply_texture_guard
+        and detail_metrics.get("status") == "measured"
+        and isinstance(detail_metrics.get("oversharpening_restraint"), Mapping)
+    ):
+        raw_os = dict(detail_metrics["oversharpening_restraint"])
+    else:
+        raw_os = measure_oversharpening_restraint(cand, bicubic_rgb, rois=target_rois)
     if raw_os["passed"]:
         for r in target_rois:
             if r.get("policy") == "preserve" and r.get("override") != "unlock":

@@ -1,5 +1,22 @@
 # Fresh-context handoff
 
+## ROI-only F4 drift screening & single-case audition metric deduplication · 2026-12-10
+
+On `work/f13-f4-roi-drift-fastpath` (based on `origin/main` `4c9616b` / PR `#173`),
+[checkpoint](checkpoints/2026-12-10-f4-roi-drift-and-audition-dedup.md) adds
+`include_block_screening: bool = True` to `screen_internal_drift`
+(`fidelis/postprocess/roi_protection.py`), passes `include_drift_guard_mask=False,
+include_block_screening=False` from `_hardware_drift` (`fidelis/eval/material_metrics.py`),
+and reuses `detail_metrics` in `measure_pipeline_metrics` (`fidelis/eval/pipeline_metrics.py`)
+during `_run_single_case_audition` (`fidelis/studio/audition.py`) (`16.78 MP` F4 hardware-ROI
+probe `0.48 s` vs `15.29 s`, `31.9x` speedup; `23.04 MP` single-case audition `55.01 s` vs
+`73.89 s`, `-25.6%`; `717` unittest `OK (skipped=1)`, `149/149` pytest, all 12 shell suites,
+Node/diff checks). `MEL-66` (`F13`) remains `In Progress`; external `E2..E4` gates stay
+unchanged (`#134` split/slot reconciliation, `mel_032` + `14/60` corpus slots,
+`F05`/`F06`/`F07` SDXL ComfyUI GPU worker & commercial license clearance, `F12` paid
+Clarity/Krea comparators, `F08`/`F15` physical mobile touch QA, `F13` 30-case blind
+ballots, `F16` dual-owner release signoff).
+
 ## Strip-bounded F4 hardware overshoot & locked-mismatch evaluation · 2026-12-10
 
 On `work/f13-bounded-material-hardware-metrics` (based on `origin/main` `97068c7` / PR `#172`),

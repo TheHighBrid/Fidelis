@@ -49,3 +49,33 @@ class PipelineRoutingTests(unittest.TestCase):
         self.assertFalse(metrics['hardware_faithfulness_passed'])
         self.assertFalse(metrics['seam_faithfulness_passed'])
         self.assertEqual(metrics['interior_texture_retention_ratio'], 0.8)
+
+    @patch('fidelis.eval.pipeline_metrics.measure_scale_matched_metrics')
+    def test_precomputed_scale_matched_metrics_reused_when_complete(self, measure):
+        precomputed = {
+            'status': 'measured',
+            'interior_texture': {'interior_texture_variance_ratio': 1.15, 'interior_midband_energy_ratio': 1.08},
+            'oversharpening_restraint': {'contour_overshoot_p95': 0.25, 'contour_nyquist_to_midband_ratio': 0.12},
+            'fabric_hardware': {'locked_pixel_mismatches': 0, 'fabric_reports': [], 'hardware_seam_reports': []},
+            'interior_texture_passed': True,
+            'oversharpen_restraint_passed': True,
+            'fabric_weave_passed': True,
+            'all_detail_gates_passed': True,
+        }
+        metrics, context = measure_pipeline_metrics(
+            self.image, self.image, bicubic_bgr=self.image, scale_matched_metrics=precomputed
+        )
+        measure.assert_not_called()
+        self.assertEqual(context['status'], 'measured')
+        self.assertEqual(metrics['interior_texture_retention_ratio'], 1.08)
+        self.assertTrue(metrics['all_detail_gates_passed'])
+
+        measure.return_value = {'status': 'unavailable', 'reason': 'recomputed'}
+        metrics_partial, _ = measure_pipeline_metrics(
+            self.image,
+            self.image,
+            bicubic_bgr=self.image,
+            scale_matched_metrics={'status': 'measured', 'all_detail_gates_passed': True},
+        )
+        measure.assert_called_once()
+        self.assertIsNone(metrics_partial['all_detail_gates_passed'])

@@ -560,6 +560,73 @@ class BoundedCompositionDriftTests(unittest.TestCase):
         self.assertEqual(got_mismatches, expected_mismatches)
         self.assertEqual(full_f32_calls, [])
 
+    def test_roi_only_drift_screening_and_hardware_faithfulness_skip_full_frame_blocks_and_guard(self) -> None:
+        rng = np.random.default_rng(137)
+        h, w = 96, 80
+        bic = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        cand = bic.copy()
+        cand[10:34, 10:34] = np.roll(bic[10:34, 10:34], shift=2, axis=1)
+        cand[48:72, 40:64] = np.clip(bic[48:72, 40:64].astype(np.int16) + 20, 0, 255).astype(np.uint8)
+        prot = np.zeros((h, w), dtype=np.float32)
+        prot[10:34, 10:34] = 1.0
+        master = bic.copy()
+        master[12, 12] = [255 ^ int(bic[12, 12, 0]), int(bic[12, 12, 1]), int(bic[12, 12, 2])]
+
+        rois = [
+            {"id": "hw_shift", "kind": "hardware", "policy": "preserve", "override": None, "rect": [10, 10, 24, 24]},
+            {"id": "seam_ok", "kind": "seam", "policy": "preserve", "override": None, "rect": [44, 12, 24, 24]},
+            {"id": "fab_tex", "kind": "fabric", "policy": "texture_allowed", "override": None, "rect": [48, 48, 24, 24]},
+        ]
+
+        full_drift = roi_protection.screen_internal_drift(
+            bic, cand, rois=rois[:2], protected=prot, master=master,
+            shift_warn_px=1.0, shift_fail_px=2.0, min_edge_coherence=0.85,
+        )
+        with patch.object(roi_protection, "_screen_blocks", side_effect=AssertionError("unexpected _screen_blocks")):
+            roi_only_drift = roi_protection.screen_internal_drift(
+                bic, cand, rois=rois[:2], protected=prot, master=master,
+                shift_warn_px=1.0, shift_fail_px=2.0, min_edge_coherence=0.85,
+                include_drift_guard_mask=False, include_block_screening=False,
+            )
+        self.assertNotIn("drift_guard_mask", roi_only_drift)
+        self.assertEqual(roi_only_drift["blocks_evaluated"], 0)
+        self.assertEqual(roi_only_drift["blocks_flagged"], 0)
+        self.assertEqual(roi_only_drift["max_block_shift_px"], 0.0)
+        self.assertIsNone(roi_only_drift["min_block_coherence"])
+        self.assertEqual(roi_only_drift["roi_reports"], full_drift["roi_reports"])
+        self.assertEqual(roi_only_drift["locked_pixel_mismatches"], full_drift["locked_pixel_mismatches"])
+        self.assertEqual(roi_only_drift["overall_verdict"], "FAIL")
+
+        # Without master mismatch, verify PASS / FAIL_DRIFT parity as well
+        full_nomaster = roi_protection.screen_internal_drift(
+            bic, cand, rois=rois[:2], protected=prot,
+            shift_warn_px=1.0, shift_fail_px=2.0, min_edge_coherence=0.85,
+        )
+        roi_nomaster = roi_protection.screen_internal_drift(
+            bic, cand, rois=rois[:2], protected=prot,
+            shift_warn_px=1.0, shift_fail_px=2.0, min_edge_coherence=0.85,
+            include_drift_guard_mask=False, include_block_screening=False,
+        )
+        self.assertEqual(roi_nomaster["roi_reports"], full_nomaster["roi_reports"])
+        self.assertEqual(roi_nomaster["overall_verdict"], "FAIL")
+
+        real_zeros = np.zeros
+        full_guard_allocs: list[tuple[tuple[int, ...], np.dtype]] = []
+
+        def _spy_zeros(shape, dtype=float, *args, **kwargs):
+            if tuple(shape) == (h, w) and np.dtype(dtype) == np.float32:
+                full_guard_allocs.append((tuple(shape), np.dtype(dtype)))
+            return real_zeros(shape, dtype=dtype, *args, **kwargs)
+
+        ref_f4 = measure_fabric_hardware_faithfulness(cand, bic, rois=rois, protected=prot, master_rgb=master)
+        with (
+            patch.object(roi_protection, "_screen_blocks", side_effect=AssertionError("unexpected _screen_blocks")),
+            patch.object(roi_protection.np, "zeros", side_effect=_spy_zeros),
+        ):
+            opt_f4 = measure_fabric_hardware_faithfulness(cand, bic, rois=rois, protected=prot, master_rgb=master)
+        self.assertEqual(full_guard_allocs, [])
+        self.assertEqual(opt_f4, ref_f4)
+
 
 if __name__ == "__main__":
     unittest.main()

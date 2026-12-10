@@ -859,6 +859,58 @@ class ModelAuditionTests(unittest.TestCase):
         self.assertGreater(captured["output"].strides[2], 0)
         self.assertGreater(captured["bicubic"].strides[2], 0)
 
+    def test_single_case_audition_reuses_detail_metrics_without_double_evaluation(self) -> None:
+        from fidelis.eval import detail_metrics, pipeline_metrics
+
+        src, cand = _make_source_and_candidate(16, 16)
+        rois = [{"id": "fab", "kind": "fabric", "policy": "texture_allowed", "rect": [0, 0, 64, 64]}]
+        real_sm = detail_metrics.measure_scale_matched_metrics
+        real_os = detail_metrics.measure_oversharpening_restraint
+
+        for apply_guard in (True, False):
+            sm_calls = 0
+            os_calls = 0
+
+            def _spy_sm(*args, **kwargs):
+                nonlocal sm_calls
+                sm_calls += 1
+                return real_sm(*args, **kwargs)
+
+            def _spy_os(*args, **kwargs):
+                nonlocal os_calls
+                os_calls += 1
+                return real_os(*args, **kwargs)
+
+            with self.subTest(apply_texture_guard=apply_guard), tempfile.TemporaryDirectory() as tmp:
+                with (
+                    patch("fidelis.eval.detail_metrics.measure_scale_matched_metrics", side_effect=_spy_sm),
+                    patch("fidelis.eval.pipeline_metrics.measure_scale_matched_metrics", side_effect=_spy_sm),
+                    patch("fidelis.eval.detail_metrics.measure_oversharpening_restraint", side_effect=_spy_os),
+                ):
+                    report = run_model_vs_bicubic_audition(
+                        source_rgb=src,
+                        candidate_4x_rgb=cand,
+                        rois=rois,
+                        apply_texture_guard=apply_guard,
+                        output_dir=Path(tmp) / "out",
+                        case_id=f"dedup_{apply_guard}",
+                        generate_html=False,
+                    )
+                self.assertEqual(sm_calls, 1)
+                self.assertEqual(os_calls, 2 if apply_guard else 1)
+                with Image.open(report["bicubic_path"]) as im_b, Image.open(report["guarded_candidate_path"]) as im_c:
+                    bic_arr = np.asarray(im_b.convert("RGB"), dtype=np.uint8)
+                    cand_arr = np.asarray(im_c.convert("RGB"), dtype=np.uint8)
+                expected_flat, _ = pipeline_metrics.measure_pipeline_metrics(
+                    src,
+                    cand_arr,
+                    bicubic_bgr=bic_arr,
+                    rois=rois,
+                    roi_space="target",
+                    input_color_order="rgb",
+                )
+                self.assertEqual(report["metrics"], expected_flat)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -198,6 +198,8 @@ def _hardware_drift(hw_seam_rois, bicubic_rgb, candidate_rgb, protected, master_
         shift_warn_px=1.0,
         shift_fail_px=2.0,
         min_edge_coherence=0.85,
+        include_drift_guard_mask=False,
+        include_block_screening=False,
     )
     return drift_res
 

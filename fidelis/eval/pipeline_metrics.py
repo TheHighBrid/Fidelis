@@ -4,6 +4,7 @@ Default metrics describe downsampled output consistency with the source. They ar
 not ground-truth reconstruction accuracy. LPIPS is unavailable unless an actual
 implementation is added; a gradient distance retains its own name.
 """
+from collections.abc import Mapping
 import math
 
 import cv2
@@ -98,23 +99,38 @@ def _record_detail(metrics, context, sm):
     metrics['all_detail_gates_passed'] = bool(sm['all_detail_gates_passed'])
 
 
+def _reusable_scale_matched(sm):
+    if not isinstance(sm, Mapping) or "status" not in sm:
+        return None
+    if sm.get("status") == "measured":
+        if all(
+            isinstance(sm.get(key), Mapping)
+            for key in ("interior_texture", "oversharpening_restraint", "fabric_hardware")
+        ):
+            return sm
+        return None
+    return sm if "reason" in sm else None
+
+
 def _measure_scale_matched(metrics, context, source_bgr, output_bgr, bicubic_bgr, rois, kwargs):
     context['reference'] = 'bicubic_scale_matched'
     context['comparison'] = 'native_scale_matched_to_bicubic'
     if output_bgr.ndim >= 2:
         context['comparison_dimensions'] = [int(output_bgr.shape[1]), int(output_bgr.shape[0])]
-    ref_bic_bgr = _bicubic_reference(source_bgr, output_bgr, bicubic_bgr)
-    sm_kwargs = {
-        k: v for k, v in kwargs.items()
-        if k in ('roi_space', 'protected', 'master_bgr', 'input_color_order')
-    }
-    sm = measure_scale_matched_metrics(
-        output_bgr,
-        ref_bic_bgr,
-        source_bgr,
-        rois=rois,
-        **sm_kwargs,
-    )
+    sm = _reusable_scale_matched(kwargs.get('scale_matched_metrics'))
+    if sm is None:
+        ref_bic_bgr = _bicubic_reference(source_bgr, output_bgr, bicubic_bgr)
+        sm_kwargs = {
+            k: v for k, v in kwargs.items()
+            if k in ('roi_space', 'protected', 'master_bgr', 'input_color_order')
+        }
+        sm = measure_scale_matched_metrics(
+            output_bgr,
+            ref_bic_bgr,
+            source_bgr,
+            rois=rois,
+            **sm_kwargs,
+        )
     context['status'] = sm.get('status', 'unavailable')
     if sm.get('status') == 'measured':
         _record_detail(metrics, context, sm)
