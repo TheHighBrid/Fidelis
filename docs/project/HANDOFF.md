@@ -1,5 +1,14 @@
 # Fresh-context handoff
 
+## Sixteen exact local originals
+
+[Recovery checkpoint](checkpoints/2026-12-21-sixteen-restored-originals.md):14
+public/CC0 sources and2 approved Melato portraits restored; all16 match fixed hashes
+and dimensions.30 declared-available files remain absent plus14 unfilled slots.
+The portraits retain calibration-exposure/repeated-diagnostic limitations; no
+untouched eligibility or held-out evaluation claimed. Same-name wrong-hash
+packaging candidate was rejected, not substituted.
+
 ## Seven exact local corpus originals · #186
 
 [Recovery checkpoint](checkpoints/2026-12-21-approved-source-recovery.md): cotton
