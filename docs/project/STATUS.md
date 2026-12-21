@@ -1,5 +1,10 @@
 # Current progress and evidence checkpoint
 
+> #194: clean3bbf792 preview install and real preset/region/export passed.
+>588,000 protected and1,548,224 unknown pixels exact; no human quality approval.
+> [Current-main evidence](checkpoints/2026-12-21-current-main-fresh-install.md).
+
+
 > #192: CPU-only Vega attempt reached text/VAE loading but stopped on disk<1GiB.
 > No generated output; owned worker stopped. F06 remains open.
 > [Receipt and limits](checkpoints/2026-12-21-vega-cpu-feasibility.md).

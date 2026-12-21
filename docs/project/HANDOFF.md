@@ -1,5 +1,14 @@
 # Fresh-context handoff
 
+## Fresh current-main install · #194
+
+[Checkpoint](checkpoints/2026-12-21-current-main-fresh-install.md): clean3bbf792
+archive and22-wheel local install pass; real Fast_Fidelity/RealeSR output1324×1976
+and regional export preserve588,000 locked and1,548,224 unknown pixels exactly.
+ICC-tagged test base rejected, then explicitly normalized; inference not repeated.
+API/install evidence only; quality/device/owner gates remain open.
+
+
 ## CPU-only Vega follow-up · #192
 
 [Actual result](checkpoints/2026-12-21-vega-cpu-feasibility.md): one distinct
