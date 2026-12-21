@@ -714,5 +714,6 @@
   ],
   "latest_checkpoint": "docs/project/checkpoints/2026-12-10-bounded-roi-drift-screening.md",
   "checkpoint_base_commit": "8ff09e7",
-  "vega_cpu_feasibility_checkpoint": "docs/project/checkpoints/2026-12-21-vega-cpu-feasibility.md"
+  "vega_cpu_feasibility_checkpoint": "docs/project/checkpoints/2026-12-21-vega-cpu-feasibility.md",
+  "current_main_fresh_install_checkpoint": "docs/project/checkpoints/2026-12-21-current-main-fresh-install.md"
 }
