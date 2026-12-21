@@ -1,5 +1,10 @@
 # Current progress and evidence checkpoint
 
+> #180: restored brass-zip native4× inference confirms1,228,032 exact protected
+> pixels; whole candidate equals bicubic under its conservative ROI policy.
+> This is preservation evidence, not enhancement quality. Overall acceptance
+> remains failed. [Checkpoint](checkpoints/2026-12-21-brass-zip-preservation.md).
+
 > #178: full-resolution restored bouclé comparison completed on clean `ec28d84`,
 > passing automated calibration gates. Overall acceptance still fails; no human
 > review. [Evidence](checkpoints/2026-12-21-boucle-current-main.md).
