@@ -1,5 +1,9 @@
 # Current progress and evidence checkpoint
 
+> #190: experimental pinned Vega worker/VAE execution now evidenced. Denoising
+> attempt interrupted by critical-memory guard; no generated texture exists.
+> [Actual results and limits](checkpoints/2026-12-21-vega-local-worker.md).
+
 > Latest host inventory:16 exact originals (8 calibration/8 nominal held-out),
 >30 declared-available files absent plus14 unfilled slots. Restored portraits retain
 >historical exposure limitations. [Evidence](checkpoints/2026-12-21-sixteen-restored-originals.md).
