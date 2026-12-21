@@ -1,5 +1,9 @@
 # Current progress and evidence checkpoint
 
+> Latest host inventory:16 exact originals (8 calibration/8 nominal held-out),
+>30 declared-available files absent plus14 unfilled slots. Restored portraits retain
+>historical exposure limitations. [Evidence](checkpoints/2026-12-21-sixteen-restored-originals.md).
+
 > #186 supersedes the earlier host count:7 local originals verify exactly,
 >39 declared-available files remain absent,14 other slots unfilled. Two originals
 >recovered; remaining publisher requests rate-limited and deferred.
