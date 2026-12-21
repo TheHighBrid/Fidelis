@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Seven exact local corpus originals · #186
+
+[Recovery checkpoint](checkpoints/2026-12-21-approved-source-recovery.md): cotton
+twill and held-out suede restored by exact identity;7 local files now verified,
+39 declared-available files still absent and14 slots unfilled. Seven remaining
+publisher requests rate-limited (HTTP429), deferred without retries. No new
+inference/held-out evaluation or split change; readiness still blocked.
+
 ## Current-host freeze readiness
 
 [Readiness checkpoint](checkpoints/2026-12-21-freeze-preparation.md):5 local
