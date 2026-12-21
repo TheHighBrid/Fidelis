@@ -67,6 +67,24 @@ def _reference_compose(
 
 
 class BoundedCompositionDriftTests(unittest.TestCase):
+    def test_large_roi_measurement_preserves_configurable_coherence_boundary(self):
+        rng = np.random.default_rng(41)
+        base = rng.integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
+        candidate = np.roll(base, 1, axis=1)
+        images = roi_protection._DriftImages(base, candidate, None, None)
+        rect = (0, 0, 1024, 1024)
+        reference = images.make_window(0, 0, 1024, 1024, 1).measure(rect, 1)
+        measured = roi_protection._measure_roi_strips(images, rect, 1)
+        self.assertEqual(measured, reference)
+        coherence = reference[3]
+        # Exercise both sides and equality at the unrounded configurable boundary.
+        for threshold in (coherence - 1e-9, coherence, coherence + 1e-9):
+            settings = roi_protection._DriftSettings(32, 1, 1.5, 2.5, threshold)
+            self.assertEqual(
+                roi_protection._roi_status(False, None, 0.0, measured[3], False, settings),
+                roi_protection._roi_status(False, None, 0.0, coherence, False, settings),
+            )
+
     def test_strip_compose_matches_full_frame_bit_for_bit_across_dtypes(self) -> None:
         rng = np.random.default_rng(129)
         h, w = 290, 173
@@ -626,6 +644,71 @@ class BoundedCompositionDriftTests(unittest.TestCase):
             opt_f4 = measure_fabric_hardware_faithfulness(cand, bic, rois=rois, protected=prot, master_rgb=master)
         self.assertEqual(full_guard_allocs, [])
         self.assertEqual(opt_f4, ref_f4)
+
+    def test_bounded_screen_roi_and_hardware_drift_match_reference(self) -> None:
+        rng = np.random.default_rng(137)
+        h, w = 96, 80
+        base = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        cand = base.copy()
+        # Shift an interior patch by (2, -1) and add variation across strip boundaries.
+        cand[10:70, 8:60] = np.roll(base[10:70, 8:60], shift=(-1, 2), axis=(0, 1))
+        master = cand.copy()
+        # Leave top strip unlocked-only and perturb bottom strip inside a locked ROI.
+        master[4:8, 4:8] = base[4:8, 4:8]
+
+        rois = [
+            {"id": "top_left_hw", "kind": "hardware", "policy": "preserve", "override": None, "rect": [0, 0, 24, 24]},
+            {"id": "shifted_seam", "kind": "seam", "policy": "preserve", "override": None, "rect": [8, 10, 48, 56]},
+            {"id": "unlocked_fab", "kind": "fabric", "policy": "texture_allowed", "override": None, "rect": [12, 16, 52, 60]},
+            {"id": "bottom_hw", "kind": "hardware", "policy": "preserve", "override": None, "rect": [w - 20, h - 22, 20, 22]},
+        ]
+        # Also exercise strip-spanning lock split (first strip unlocked, second strip locked) + flat ROI.
+        flat_base = np.full((64, 64, 3), 128, dtype=np.uint8)
+        flat_cand = flat_base.copy()
+        flat_rois = [{"id": "flat_hw", "kind": "hardware", "policy": "preserve", "override": None, "rect": [0, 0, 64, 64]}]
+
+        with patch.object(roi_protection, "_ROI_SCREEN_STRIP_THRESHOLD", 10**9):
+            ref_drift = roi_protection.screen_internal_drift(
+                base, cand, rois=rois, master=master, include_drift_guard_mask=False
+            )
+            ref_flat = roi_protection.screen_internal_drift(
+                flat_base, flat_cand, rois=flat_rois, include_drift_guard_mask=False
+            )
+            ref_f4 = measure_fabric_hardware_faithfulness(cand, base, rois=rois, master_rgb=master)
+
+        orig_make_window = roi_protection._DriftImages.make_window
+        with (
+            patch.object(roi_protection, "_ROI_SCREEN_STRIP_THRESHOLD", 0),
+            patch.object(roi_protection, "_DRIFT_STRIP_ROWS", 16),
+            patch.object(
+                roi_protection._DriftImages,
+                "make_window",
+                autospec=True,
+                side_effect=orig_make_window,
+            ) as spy_win,
+        ):
+            bnd_drift = roi_protection.screen_internal_drift(
+                base, cand, rois=rois, master=master, include_drift_guard_mask=False
+            )
+            with patch.object(
+                roi_protection, "_roi_cand_shift_means", side_effect=AssertionError("flat ROI must exit before shift mean enumeration")
+            ):
+                bnd_flat = roi_protection.screen_internal_drift(
+                    flat_base, flat_cand, rois=flat_rois, search_radius=512, include_drift_guard_mask=False
+                )
+            self.assertEqual(bnd_drift, ref_drift)
+            self.assertEqual(bnd_flat, ref_flat)
+            # Floating-point measurements retain reference reduction semantics;
+            # integer diff and lock aggregation alone remain strip-bounded.
+            self.assertTrue(spy_win.called)
+
+        # Verify _hardware_drift omits the unused drift_guard_mask allocation.
+        with patch.object(material_metrics, "screen_internal_drift", wraps=roi_protection.screen_internal_drift) as spy_drift:
+            with patch.object(roi_protection, "_ROI_SCREEN_STRIP_THRESHOLD", 0), patch.object(roi_protection, "_DRIFT_STRIP_ROWS", 16):
+                bnd_f4 = measure_fabric_hardware_faithfulness(cand, base, rois=rois, master_rgb=master)
+        self.assertEqual(bnd_f4, ref_f4)
+        self.assertEqual(spy_drift.call_count, 1)
+        self.assertIs(spy_drift.call_args.kwargs.get("include_drift_guard_mask"), False)
 
 
 if __name__ == "__main__":
