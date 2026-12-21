@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## PR #174 numerical boundary correction
+
+Large-ROI floating-point measurement retains reference float32 reductions after
+independent review demonstrated a configurable verdict discrepancy. Bounded
+integer diff/lock aggregation remains. The previous 76.7% memory claim is
+withdrawn for this corrected revision; see the precision correction in
+[checkpoint](checkpoints/2026-12-10-bounded-roi-drift-screening.md).
+
 ## Strip-bounded ROI drift screening · 2026-12-10
 
 On `work/f13-bounded-roi-drift` (rebased onto `origin/main` `8ff09e7` / PR `#175`),

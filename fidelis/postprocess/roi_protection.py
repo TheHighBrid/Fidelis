@@ -986,9 +986,11 @@ def _roi_patch_shift_strips(images, rect, search_radius: int) -> tuple[int, int,
 
 
 def _measure_roi_strips(images, rect, search_radius: int) -> tuple[int, int, float, float | None]:
-    dx, dy, improvement = _roi_patch_shift_strips(images, rect, search_radius)
-    coherence = _roi_coherence_strips(images, rect, search_radius)
-    return dx, dy, improvement, coherence
+    # Strip float64 reductions can cross configurable float32 verdict boundaries.
+    # Keep the reference measurement until bounded reductions preserve its order.
+    x, y, w, h = rect
+    window = images.make_window(y, x, y + h, x + w, search_radius)
+    return window.measure((y, x, y + h, x + w), search_radius)
 
 
 def _screen_roi(images, roi, norm_rois, settings):

@@ -1,5 +1,18 @@
 # Strip-bounded ROI drift screening · 2026-12-10
 
+## Precision correction on resume
+
+Independent review of `6340125` found that float64 strip aggregation differs from
+the reference float32 reductions at configurable coherence thresholds. The live
+large-ROI path now uses the existing reference window measurement. Integer diff
+and lock aggregation remain bounded; floating-point strip helpers are not used
+by that path. The historical 76.7% memory reduction below is **withdrawn for this
+revision**; no replacement memory improvement is claimed without measurement.
+Acceptance thresholds remain unchanged. A deterministic 1024×1024 random-texture
+regression checks exact measurement and verdict equality at and around the
+unrounded coherence boundary. Reference luminance/Sobel allocation costs remain
+a known limitation until an order-preserving bounded implementation is verified.
+
 Parent task: `F13` / `MEL-66` (follow-up to PR `#175` `8ff09e7`).
 Base commit: `8ff09e7` (`origin/main`, PR `#175`).
 Branch: `work/f13-bounded-roi-drift`.

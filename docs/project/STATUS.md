@@ -1,5 +1,10 @@
 # Current progress and evidence checkpoint
 
+> PR #174 precision correction supersedes the historical memory result below:
+> floating-point ROI measurement retains the reference reductions; only integer
+> diff/lock aggregation remains bounded. The 76.7% memory improvement is withdrawn
+> for this revision. Acceptance thresholds remain fixed; boundary regression added.
+
 > **Strip-bounded ROI drift screening (2026-12-10, on `8ff09e7`):**
 > On `work/f13-bounded-roi-drift` (rebased onto `origin/main` `8ff09e7` / PR `#175`), strip-bounded `_screen_roi` (`fidelis/postprocess/roi_protection.py`, `_ROI_SCREEN_STRIP_THRESHOLD = 1_000_000`) via `_roi_diffs_and_locks`, `_roi_coherence_strips`, `_roi_ref_mean_and_var` (rejecting flat ROIs before enumerating candidate shifts), and `_roi_patch_shift_strips` (`tests/test_bounded_composition_drift.py`). On a `16.78 MP` (`4096×4096`, full-frame `hardware` ROI) Apple M1 (`8 GB` RAM) `/usr/bin/time -l` probe, `measure_fabric_hardware_faithfulness(...)` peak memory footprint dropped from `1,319,306,920` B (`1,258.2 MiB` on `8ff09e7`) to **`307,463,128` B (`293.2 MiB`)** (`-76.7%`, `0` swaps; max RSS `987.9 MiB` → `318.6 MiB`; `2.22 s` vs `2.80 s`) with identical outputs (`True PASS 0.0`). Reconciled `docs/project/backlog.json` to `origin/main` (`8ff09e7`, PR `#175`). `MEL-66` (`F13`) remains `In Progress`; external `E2..E4` gates stay open.
 > [Checkpoint](checkpoints/2026-12-10-bounded-roi-drift-screening.md).

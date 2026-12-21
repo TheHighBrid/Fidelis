@@ -67,6 +67,24 @@ def _reference_compose(
 
 
 class BoundedCompositionDriftTests(unittest.TestCase):
+    def test_large_roi_measurement_preserves_configurable_coherence_boundary(self):
+        rng = np.random.default_rng(41)
+        base = rng.integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
+        candidate = np.roll(base, 1, axis=1)
+        images = roi_protection._DriftImages(base, candidate, None, None)
+        rect = (0, 0, 1024, 1024)
+        reference = images.make_window(0, 0, 1024, 1024, 1).measure(rect, 1)
+        measured = roi_protection._measure_roi_strips(images, rect, 1)
+        self.assertEqual(measured, reference)
+        coherence = reference[3]
+        # Exercise both sides and equality at the unrounded configurable boundary.
+        for threshold in (coherence - 1e-9, coherence, coherence + 1e-9):
+            settings = roi_protection._DriftSettings(32, 1, 1.5, 2.5, threshold)
+            self.assertEqual(
+                roi_protection._roi_status(False, None, 0.0, measured[3], False, settings),
+                roi_protection._roi_status(False, None, 0.0, coherence, False, settings),
+            )
+
     def test_strip_compose_matches_full_frame_bit_for_bit_across_dtypes(self) -> None:
         rng = np.random.default_rng(129)
         h, w = 290, 173
@@ -680,9 +698,9 @@ class BoundedCompositionDriftTests(unittest.TestCase):
                 )
             self.assertEqual(bnd_drift, ref_drift)
             self.assertEqual(bnd_flat, ref_flat)
-            # make_window is called only for block strips (block_size=32), never for full ROIs.
-            for call in spy_win.call_args_list:
-                self.assertLessEqual(call.args[3] - call.args[1], 32)
+            # Floating-point measurements retain reference reduction semantics;
+            # integer diff and lock aggregation alone remain strip-bounded.
+            self.assertTrue(spy_win.called)
 
         # Verify _hardware_drift omits the unused drift_guard_mask allocation.
         with patch.object(material_metrics, "screen_internal_drift", wraps=roi_protection.screen_internal_drift) as spy_drift:
