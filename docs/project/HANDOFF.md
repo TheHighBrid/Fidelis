@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Brass-zip preservation diagnostic · #180
+
+[Checkpoint](checkpoints/2026-12-21-brass-zip-preservation.md): actual clean
+`8240e21` inference,4264×6400 export,72.61 s,zero swaps. All1,228,032 protected
+pixels match base exactly. Whole candidate equals bicubic because no region is
+texture-allowed; this demonstrates preservation, not enhanced zipper detail.
+Overall acceptance remains failed; no human approval claimed.
+
 ## Bouclé comparison rebuilt · #178
 
 [Checkpoint](checkpoints/2026-12-21-boucle-current-main.md): approved source
