@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Bouclé comparison rebuilt · #178
+
+[Checkpoint](checkpoints/2026-12-21-boucle-current-main.md): approved source
+recovered by exact hash; actual clean `ec28d84` RealeSR blend0.35 inference,
+3580×2708 baseline/candidate, 35.15 s, 623 MB maximum RSS, zero swaps.
+Calibration gates pass; overall acceptance remains failed. Separate raw outputs,
+receipts and randomized review materials saved; no human approval claimed.
+
 ## Cashmere evidence rebuilt on current main · #176
 
 [Recovery checkpoint](checkpoints/2026-12-21-cashmere-evidence-recovery.md): exact

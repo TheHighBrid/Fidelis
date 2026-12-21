@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "boucle_current_main_checkpoint": "docs/project/checkpoints/2026-12-21-boucle-current-main.md",
   "cashmere_recovery_checkpoint": "docs/project/checkpoints/2026-12-21-cashmere-evidence-recovery.md",
   "roi_precision_correction": "PR174: preserve reference floating-point reductions and configurable verdicts; historical76.7% memory claim withdrawn for corrected revision; integer diff/lock aggregation remains bounded",
   "bounded_roi_drift_screening_checkpoint": "docs/project/checkpoints/2026-12-10-bounded-roi-drift-screening.md",

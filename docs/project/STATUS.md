@@ -1,5 +1,9 @@
 # Current progress and evidence checkpoint
 
+> #178: full-resolution restored bouclé comparison completed on clean `ec28d84`,
+> passing automated calibration gates. Overall acceptance still fails; no human
+> review. [Evidence](checkpoints/2026-12-21-boucle-current-main.md).
+
 > #176: exact cashmere CC0 source recovered; current-main `8ca0c6b` actual
 > RealeSR blend0.35 native4× diagnostic passes. Overall acceptance remains failed.
 > [Evidence and limits](checkpoints/2026-12-21-cashmere-evidence-recovery.md).
