@@ -1,5 +1,9 @@
 # Current progress and evidence checkpoint
 
+> #176: exact cashmere CC0 source recovered; current-main `8ca0c6b` actual
+> RealeSR blend0.35 native4× diagnostic passes. Overall acceptance remains failed.
+> [Evidence and limits](checkpoints/2026-12-21-cashmere-evidence-recovery.md).
+
 > PR #174 precision correction supersedes the historical memory result below:
 > floating-point ROI measurement retains the reference reductions; only integer
 > diff/lock aggregation remains bounded. The 76.7% memory improvement is withdrawn

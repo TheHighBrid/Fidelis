@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Cashmere evidence rebuilt on current main · #176
+
+[Recovery checkpoint](checkpoints/2026-12-21-cashmere-evidence-recovery.md): exact
+approved source hash restored from Wikimedia; actual cleared RealeSR blend0.35
+inference on clean `8ca0c6b`, separate 2700×3600 outputs/raw checkpoints/review
+materials saved. Calibration diagnostic passes; overall acceptance still fails.
+Historical artifact collection is absent, and regenerated files have new provenance.
+
 ## PR #174 numerical boundary correction
 
 Large-ROI floating-point measurement retains reference float32 reductions after
