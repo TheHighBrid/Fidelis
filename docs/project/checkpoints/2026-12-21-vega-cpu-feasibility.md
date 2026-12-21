@@ -28,8 +28,9 @@ UNet weights fp16 with manual cast float32. There is no completed sampler/output
 At13.2768seconds after submission, free disk was898,740,224bytes, pressure2,
 available RAM1,577,140,224bytes, RSS1,666,433,024bytes (also sampled peak).
 Guard issued `/interrupt`; worker log confirms global interrupt. The endpoint
-returned an empty body, which the JSON-reading client recorded as a parse error;
-this is not proof the interrupt failed. Owned worker then terminated (exit-15).
+returned a response the JSON-reading client could not parse; raw response bytes
+were not retained.
+This is not proof the interrupt failed. Owned worker then terminated (exit-15).
 Total startup/preflight/execution/shutdown20.376seconds; localhost8188 closed.
 
 No successful history or generated texture exists. Disk consumption cause was
