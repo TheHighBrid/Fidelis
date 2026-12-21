@@ -1,5 +1,10 @@
 # Current progress and evidence checkpoint
 
+> #186 supersedes the earlier host count:7 local originals verify exactly,
+>39 declared-available files remain absent,14 other slots unfilled. Two originals
+>recovered; remaining publisher requests rate-limited and deferred.
+> [Evidence](checkpoints/2026-12-21-approved-source-recovery.md).
+
 > Current host has5 exact verified corpus originals, not46. The46 figure is
 > manifest-declared availability;41 of those files are absent here, and14 other
 > slots remain unfilled. Actual freeze readiness remains blocked.

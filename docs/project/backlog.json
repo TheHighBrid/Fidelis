@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "approved_source_recovery_checkpoint": "docs/project/checkpoints/2026-12-21-approved-source-recovery.md",
   "freeze_preparation_checkpoint": "docs/project/checkpoints/2026-12-21-freeze-preparation.md",
   "mixed_cashmere_regions_checkpoint": "docs/project/checkpoints/2026-12-21-mixed-cashmere-regions.md",
   "brass_zip_preservation_checkpoint": "docs/project/checkpoints/2026-12-21-brass-zip-preservation.md",
