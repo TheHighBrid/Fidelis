@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "vega_local_worker_checkpoint": "docs/project/checkpoints/2026-12-21-vega-local-worker.md",
   "sixteen_originals_checkpoint": "docs/project/checkpoints/2026-12-21-sixteen-restored-originals.md",
   "approved_source_recovery_checkpoint": "docs/project/checkpoints/2026-12-21-approved-source-recovery.md",
   "freeze_preparation_checkpoint": "docs/project/checkpoints/2026-12-21-freeze-preparation.md",

@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Experimental Vega local worker · #190
+
+[Checkpoint](checkpoints/2026-12-21-vega-local-worker.md): pinned3.293GB genuine
+SDXL-family checkpoint and core worker prepared; actual512×512 CPU VAE roundtrip
+completed. Three-step denoising attempt stopped during checkpoint loading on
+critical host memory pressure, with no generated texture or MPS success claim.
+Worker stopped; receipts/graphs/hashes retained. Licensing and F06 quality stay open.
+
 ## Sixteen exact local originals
 
 [Recovery checkpoint](checkpoints/2026-12-21-sixteen-restored-originals.md):14
