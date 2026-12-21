@@ -1,5 +1,9 @@
 # Current progress and evidence checkpoint
 
+> #182: mixed real-output composition verifies exact explicit protection and
+> unknown-region preservation alongside nonzero allowed fabric contribution.
+> [Evidence and limits](checkpoints/2026-12-21-mixed-cashmere-regions.md).
+
 > #180: restored brass-zip native4× inference confirms1,228,032 exact protected
 > pixels; whole candidate equals bicubic under its conservative ROI policy.
 > This is preservation evidence, not enhancement quality. Overall acceptance
