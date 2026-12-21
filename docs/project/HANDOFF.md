@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Mixed cashmere region-control diagnostic · #182
+
+[Checkpoint](checkpoints/2026-12-21-mixed-cashmere-regions.md): reused verified
+real model output, no repeated inference. Production composition preserves all
+40,000 explicit-lock pixels and4,952,160 unknown pixels exactly while4,357,243
+unlocked fabric pixels differ from base;2700×3600 PNG round-trip exact.
+This establishes selective integration behavior, not human quality/release approval.
+
 ## Brass-zip preservation diagnostic · #180
 
 [Checkpoint](checkpoints/2026-12-21-brass-zip-preservation.md): actual clean
