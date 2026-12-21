@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## CPU-only Vega follow-up · #192
+
+[Actual result](checkpoints/2026-12-21-vega-cpu-feasibility.md): one distinct
+CPU-only fp16-weight attempt reached text/VAE loading, then disk guard stopped it.
+No generated output; worker stopped. Restore verified disk headroom before another
+model experiment; no automatic retry or quality/device acceptance.
+
+
 ## Experimental Vega local worker · #190
 
 [Checkpoint](checkpoints/2026-12-21-vega-local-worker.md): pinned3.293GB genuine

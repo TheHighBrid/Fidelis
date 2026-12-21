@@ -31,7 +31,6 @@
   "offline_python_checkpoint": "docs/project/checkpoints/2026-11-28-offline-python-install.md",
   "current_archive_workflow_checkpoint": "docs/project/checkpoints/2026-11-27-current-archive-workflow.md",
   "source_split_checkpoint": "docs/project/checkpoints/2026-11-26-source-evidence-plan.md",
-
   "execution_checkpoint": "docs/project/checkpoints/2026-11-27-twill-198mp-raw-checkpoint-eval.md",
   "snapshot_date": "2026-12-10",
   "code_snapshot": "8ff09e7",
@@ -714,5 +713,6 @@
     }
   ],
   "latest_checkpoint": "docs/project/checkpoints/2026-12-10-bounded-roi-drift-screening.md",
-  "checkpoint_base_commit": "8ff09e7"
+  "checkpoint_base_commit": "8ff09e7",
+  "vega_cpu_feasibility_checkpoint": "docs/project/checkpoints/2026-12-21-vega-cpu-feasibility.md"
 }
