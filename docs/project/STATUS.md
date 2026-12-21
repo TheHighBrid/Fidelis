@@ -1,5 +1,10 @@
 # Current progress and evidence checkpoint
 
+> #192: CPU-only Vega attempt reached text/VAE loading but stopped on disk<1GiB.
+> No generated output; owned worker stopped. F06 remains open.
+> [Receipt and limits](checkpoints/2026-12-21-vega-cpu-feasibility.md).
+
+
 > #190: experimental pinned Vega worker/VAE execution now evidenced. Denoising
 > attempt interrupted by critical-memory guard; no generated texture exists.
 > [Actual results and limits](checkpoints/2026-12-21-vega-local-worker.md).
