@@ -1,5 +1,10 @@
 # Current progress and evidence checkpoint
 
+> Current host has5 exact verified corpus originals, not46. The46 figure is
+> manifest-declared availability;41 of those files are absent here, and14 other
+> slots remain unfilled. Actual freeze readiness remains blocked.
+> [Evidence](checkpoints/2026-12-21-freeze-preparation.md).
+
 > #182: mixed real-output composition verifies exact explicit protection and
 > unknown-region preservation alongside nonzero allowed fabric contribution.
 > [Evidence and limits](checkpoints/2026-12-21-mixed-cashmere-regions.md).

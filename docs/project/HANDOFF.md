@@ -1,5 +1,13 @@
 # Fresh-context handoff
 
+## Current-host freeze readiness
+
+[Readiness checkpoint](checkpoints/2026-12-21-freeze-preparation.md):5 local
+originals verified exactly, versus46 declared available and14 unfilled slots.
+Actual file-validator and split-preflight remain blocked. Draft component recipe
+is explicitly unfrozen; no corpus lock or held-out evaluation. Preserve current
+comparator thresholds and source-isolation requirements.
+
 ## Mixed cashmere region-control diagnostic · #182
 
 [Checkpoint](checkpoints/2026-12-21-mixed-cashmere-regions.md): reused verified
